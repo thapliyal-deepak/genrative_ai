@@ -1,0 +1,22 @@
+# Extra packages installed into ComfyUI's python_embeded on first run.
+#
+# torch / torchvision / torchaudio are NOT listed here — they are handled
+# separately by the launcher because the install source differs between
+# CUDA and CPU machines (different --index-url).
+#
+# Packages listed under [cuda] are skipped on CPU-only machines.
+# Packages under [common] are always installed.
+#
+# To add a new package: append it under the right section and relaunch.
+# The launcher probes each package with a quick import before installing,
+# so already-present packages cost only a subprocess import check.
+
+[common]
+# (none yet — add CPU-safe packages here)
+
+[cuda]
+# flash-attn: no Python 3.13 wheels are published upstream; source build requires
+# the full CUDA Toolkit (nvcc) which is not present in portable ComfyUI.
+# Skipped here — also listed in _PIP_SKIP so node requirements never trigger a build.
+# Uncomment below only if you have a Python ≤3.12 environment with CUDA Toolkit installed.
+# flash-attn

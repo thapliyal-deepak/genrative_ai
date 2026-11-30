@@ -1,0 +1,1638 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIGenesis</title>
+<script type="importmap">
+{ "imports": {
+    "three": "./vendor/three.module.js",
+    "three/addons/": "./vendor/addons/"
+} }
+</script>
+<!--
+  One file, no build step. Deliberate for the first slice: it ships inside the
+  exe, starts with the service, and needs no npm on a machine whose job is to
+  render. When this outgrows one file it moves to Atlas's React components
+  (TileGrid, Tile, DetailsPane, Viewer3D) rather than growing a framework here.
+
+  Three columns: what to make, what it looks like, what you have made. The
+  viewer holds the centre because looking at the result is the point — the
+  form is how you get one and the strip is how you get back to an earlier one.
+
+  Generation only. glb-to-fbx and usd-package are pipeline steps, not things a
+  person submits and waits on; they come back inside Keep, when a generation is
+  packaged for Atlas.
+
+  Colours track Atlas's Material Design 3 scheme so the two do not look like
+  different products once the Content Browser embeds alongside.
+-->
+<style>
+  /* Material Design 3 baseline dark, by its own role names — the same scheme
+     Atlas's Content Browser is built on, so the two read as one product when
+     that embeds alongside. Dark only, deliberately: this is a viewport tool
+     and a bright chrome around a lit model misreads the model. */
+  :root {
+    --surface:            #141218;
+    --surface-lowest:     #0F0D13;
+    --surface-low:        #1D1B20;
+    --surface-container:  #211F26;
+    --surface-high:       #2B2930;
+    --surface-highest:    #36343B;
+    --on-surface:         #E6E0E9;
+    --on-surface-variant: #CAC4D0;
+    --outline:            #938F99;
+    --outline-variant:    #49454F;
+    --primary:            #D0BCFF;
+    --on-primary:         #381E72;
+    --secondary-container:#4A4458;
+    --on-secondary-container:#E8DEF8;
+
+    /* aliases the components were already written against */
+    --ground:      var(--surface);
+    --sunken:      var(--surface-lowest);
+    --line:        var(--outline-variant);
+    --ink:         var(--on-surface);
+    --ink-2:       var(--on-surface-variant);
+    --muted:       var(--outline);
+    --accent:      var(--primary);
+    --accent-soft: var(--secondary-container);
+    --on-accent:   var(--on-primary);
+
+    /* state, kept apart from the accent so "needs attention" never reads as
+       "selected" — MD3's own error tone, and tertiary-ish greens and ambers */
+    --queued:     #CAC4D0; --queued-bg:  #2B2930;
+    --running:    #F5C77E; --running-bg: #3B2E17;
+    --done:       #7BD8AC; --done-bg:    #14352A;
+    --failed:     #F2B8B5; --failed-bg:  #8C1D18;
+
+    color-scheme: dark;
+  }
+  * { box-sizing:border-box; }
+  /* The hidden attribute only carries display:none from the user-agent
+     stylesheet, which any author rule outranks — so every element here that
+     sets its own display ignored it, and .hidden = true did nothing at all.
+     That is the model dropdown staying up in local mode, and it was also the
+     download icon, the topology panel and the source thumbnail. */
+  [hidden] { display:none !important; }
+  body {
+    margin:0; background:var(--ground); color:var(--ink);
+    font:15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+    display:grid; grid-template-columns:4.6rem 21rem 1fr 22rem;
+    grid-template-rows:auto 1fr; height:100vh; overflow:hidden;
+  }
+
+  /* ── header ────────────────────────────────────────────── */
+  header {
+    grid-column:1 / -1; display:flex; align-items:center; gap:.75rem;
+    padding:.55rem 1rem; background:var(--surface-low);
+    border-bottom:1px solid var(--line);
+  }
+  .brand { display:flex; align-items:center; gap:.6rem; }
+  .brand svg { width:26px; height:26px; color:var(--primary); }
+  .brand .name { font-size:.98rem; font-weight:600; letter-spacing:-.01em; }
+  .brand .name span { color:var(--muted); font-weight:400; }
+  .head-right { margin-left:auto; display:flex; align-items:center; gap:.7rem; }
+  .head-meta { font-size:.74rem; color:var(--muted); }
+  .head-meta b { color:var(--ink-2); font-weight:500; }
+  .out-dir {
+    font-size:.73rem; color:var(--muted); background:var(--surface-container);
+    border:1px solid var(--line); border-radius:7px; padding:.22rem .55rem;
+    max-width:30ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    cursor:default;
+  }
+  h1,h2,h3 { margin:0; font-weight:600; letter-spacing:-.01em; }
+  button { font:inherit; }
+  select, input[type=text], input[type=search] {
+    font:inherit; font-size:.87rem; padding:.5rem .6rem; border-radius:8px;
+    border:1px solid var(--line); background:var(--surface-container); color:var(--ink); width:100%;
+  }
+  select:focus-visible, input:focus-visible, button:focus-visible,
+  .drop:focus-visible, .chip:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+
+  /* ── rail ──────────────────────────────────────────────── */
+  .rail {
+    background:var(--surface-low); border-right:1px solid var(--line);
+    display:flex; flex-direction:column; align-items:center; gap:.3rem; padding:.8rem .4rem;
+  }
+  .rail button {
+    width:100%; border:0; background:transparent; border-radius:9px; cursor:pointer;
+    padding:.55rem .2rem; display:flex; flex-direction:column; align-items:center; gap:.25rem;
+    color:var(--muted); font-size:.66rem; font-weight:600;
+  }
+  .rail button svg { width:22px; height:22px; }
+  .rail button:hover { background:var(--surface-high); color:var(--ink-2); }
+  .rail button[aria-current="true"] { background:var(--accent-soft); color:var(--accent); }
+  .rail button:disabled { opacity:.38; cursor:not-allowed; }
+
+  /* ── composer ──────────────────────────────────────────── */
+  .panel { background:var(--surface-low); border-right:1px solid var(--line);
+           display:grid; grid-template-rows:auto 1fr auto; overflow:hidden; }
+  .panel-head { padding:1rem 1.1rem .7rem; display:flex; flex-direction:column; gap:.2rem; }
+  .panel-head h2 { font-size:1.05rem; }
+  .panel-head p { margin:0; font-size:.79rem; color:var(--muted); }
+  .panel-body { overflow-y:auto; padding:0 1.1rem 1rem; display:flex; flex-direction:column; gap:1rem; }
+  .panel-foot { border-top:1px solid var(--line); padding:.85rem 1.1rem;
+                display:flex; flex-direction:column; gap:.5rem; }
+
+  .field { display:flex; flex-direction:column; gap:.4rem; }
+  .field > .lbl { font-size:.73rem; font-weight:600; letter-spacing:.05em;
+                  text-transform:uppercase; color:var(--muted); }
+
+  .seg { display:flex; background:var(--sunken); border-radius:8px; padding:3px; gap:3px; }
+  .seg button { flex:1; border:0; background:transparent; color:var(--muted); cursor:pointer;
+                padding:.36rem .3rem; border-radius:6px; font-size:.82rem; font-weight:600; }
+  .seg button[aria-pressed="true"] { background:var(--surface-high); color:var(--accent); }
+
+  .drop {
+    border:1.5px dashed var(--line); border-radius:11px; background:var(--surface-container);
+    padding:1.6rem 1rem; text-align:center; cursor:pointer; display:flex;
+    flex-direction:column; align-items:center; gap:.3rem; transition:border-color .12s;
+  }
+  .drop:hover, .drop.over { border-color:var(--accent); background:var(--accent-soft); }
+  .drop .big { font-size:.88rem; font-weight:600; }
+  .drop .small { font-size:.73rem; color:var(--muted); }
+  .drop img { max-width:100%; max-height:9.5rem; border-radius:7px; display:block; }
+  .drop.has-image { padding:.55rem; border-style:solid; }
+  .drop.busy { opacity:.6; cursor:progress; }
+  .drop-path { font-size:.72rem; color:var(--muted); overflow-wrap:anywhere; }
+
+  /* ── turnaround views ──────────────────────────────────── */
+  /* The tiles take the panels' own shape, set from the first one that loads.
+     Square tiles letterboxed a portrait turnaround into a stripe down the
+     middle; matching the ratio means contain crops nothing and still fills. */
+  .views { display:grid; grid-template-columns:repeat(4, 1fr); gap:.45rem; --ratio:1; }
+  .slot {
+    aspect-ratio:var(--ratio); border-radius:9px; border:1px dashed var(--outline);
+    background:var(--surface-container); display:grid; place-items:center;
+    overflow:hidden; padding:0; cursor:pointer; position:relative;
+    color:var(--outline-variant);
+  }
+  .slot:hover { border-color:var(--primary); }
+  .slot.set { border-style:solid; border-color:var(--outline-variant); }
+  .slot img { width:100%; height:100%; object-fit:contain; display:block; }
+  .slot.set { padding:0; }
+  .slot svg { width:44%; height:44%; opacity:.55; }
+  .slot.busy { opacity:.5; }
+  .drop-path b { color:var(--ink-2); font-weight:600; }
+
+  .row { display:flex; align-items:center; justify-content:space-between; gap:.7rem; }
+  .row .lbl { font-size:.86rem; font-weight:500; color:var(--ink); }
+  .row .why { font-size:.72rem; color:var(--muted); }
+  .sw { position:relative; width:2.55rem; height:1.4rem; flex:none; }
+  .sw input { position:absolute; inset:0; opacity:0; margin:0; cursor:pointer; }
+  .sw span { position:absolute; inset:0; border-radius:999px; background:var(--sunken);
+             border:1px solid var(--line); transition:background .14s; pointer-events:none; }
+  .sw span::after { content:""; position:absolute; top:2px; left:2px; width:1.05rem; height:1.05rem;
+                    border-radius:50%; background:var(--muted); transition:transform .14s, background .14s; }
+  .sw input:checked + span { background:var(--accent); border-color:var(--accent); }
+  .sw input:checked + span::after { transform:translateX(1.13rem); background:var(--on-accent); }
+  .sw input:focus-visible + span { outline:2px solid var(--accent); outline-offset:2px; }
+
+  button.go { width:100%; font-weight:600; font-size:.92rem; padding:.6rem 1rem;
+              border-radius:9px; border:0; background:var(--accent); color:var(--on-accent); cursor:pointer; }
+  button.go:disabled { opacity:.45; cursor:not-allowed; }
+  .estimate { display:flex; justify-content:space-between; font-size:.76rem; color:var(--muted); }
+  .hint { font-size:.78rem; color:var(--muted); }
+  .hint.bad { color:var(--failed); }
+
+  .engine { display:flex; align-items:center; gap:.6rem; padding:.6rem .7rem; border-radius:9px;
+            background:var(--running-bg); color:var(--running); font-size:.79rem; }
+  .engine.ok { background:var(--done-bg); color:var(--done); }
+  .engine.bad { background:var(--failed-bg); color:var(--failed); }
+  .engine button { margin-left:auto; border:1px solid currentColor; background:transparent;
+                   color:inherit; border-radius:7px; padding:.24rem .6rem; font-size:.74rem;
+                   font-weight:600; cursor:pointer; }
+  .engine button:disabled { opacity:.5; cursor:progress; }
+
+  /* ── centre: the viewer ────────────────────────────────── */
+  main { display:grid; grid-template-rows:1fr; overflow:hidden; min-width:0; }
+  .viewport { position:relative; background:var(--sunken); overflow:hidden; }
+  .viewport canvas { display:block; }
+  .vp-msg {
+    position:absolute; inset:0; display:flex; flex-direction:column; align-items:center;
+    justify-content:center; gap:.4rem; text-align:center; padding:2rem; pointer-events:none;
+  }
+  .vp-msg .t { font-size:.95rem; font-weight:600; color:var(--ink-2); }
+  .vp-msg .s { font-size:.82rem; color:var(--muted); max-width:32ch; }
+  .vp-msg.bad .t { color:var(--failed); }
+  /* A failed run's message needs to be selectable and its "view log" button
+     clickable — unlike the idle placeholder, which stays click-through so it
+     never steals orbit-control drags from the viewport behind it. */
+  .vp-msg.bad { pointer-events:auto; }
+  .vp-msg.bad .s { user-select:text; max-width:42ch; }
+  .vp-msg .view-log { pointer-events:auto; margin-top:.2rem; }
+
+  .vp-bar {
+    position:absolute; left:0; right:0; top:0; display:flex; align-items:center; gap:.6rem;
+    padding:.7rem .9rem; flex-wrap:wrap;
+  }
+  /* Icons rather than words: the bar sits over the model, and three text
+     buttons take a third of the width a thumbnail wants. Every one keeps its
+     label as a title and an aria-label, so nothing is lost to a screen reader
+     or to a pointer that hovers. */
+  .tools {
+    display:flex; align-items:center; gap:.15rem; padding:.2rem;
+    background:var(--surface-high); border:1px solid var(--line); border-radius:10px;
+  }
+  .tool {
+    width:2.1rem; height:2.1rem; display:grid; place-items:center; cursor:pointer;
+    border:0; border-radius:7px; background:transparent; color:var(--ink-2); padding:0;
+  }
+  .tool svg { width:19px; height:19px; }
+  .tool:hover { background:var(--surface-highest); color:var(--ink); }
+  .tool[aria-pressed="true"] { background:var(--accent-soft); color:var(--on-secondary-container); }
+  .tool:disabled { opacity:.35; cursor:not-allowed; }
+  .tool-sep { width:1px; align-self:stretch; margin:.25rem .2rem; background:var(--line); }
+  .vp-title { font-size:.85rem; font-weight:600; overflow:hidden; text-overflow:ellipsis;
+              white-space:nowrap; max-width:22ch; }
+  .vp-right { margin-left:auto; display:flex; align-items:center; gap:.5rem; }
+  /* Topology / Faces / Vertices, over the model rather than beside it: it
+     describes what you are looking at, and moves out of the way when reading. */
+  .vp-info {
+    position:absolute; left:.9rem; bottom:.9rem; background:var(--surface-high);
+    border:1px solid var(--line); border-radius:9px; padding:.55rem .75rem;
+    display:grid; grid-template-columns:auto auto; gap:.15rem .9rem;
+    font-size:.74rem; pointer-events:none; opacity:.94;
+  }
+  .vp-info dt { color:var(--muted); }
+  .vp-info dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; font-weight:600; }
+  .vp-source {
+    position:absolute; right:.9rem; bottom:.9rem; width:5.5rem; height:5.5rem;
+    border:1px solid var(--line); border-radius:9px; overflow:hidden;
+    background:var(--surface-high); display:grid; place-items:center;
+  }
+  .vp-source img { width:100%; height:100%; object-fit:contain; display:block; }
+  .vp-source .cap {
+    position:absolute; inset:auto 0 0 0; background:var(--surface-high); color:var(--muted);
+    font-size:.62rem; text-align:center; padding:.1rem 0; letter-spacing:.04em;
+    text-transform:uppercase; border-top:1px solid var(--line);
+  }
+  .swatches { display:flex; gap:.25rem; }
+  .swatch {
+    width:1.35rem; height:1.35rem; border-radius:5px; border:1px solid var(--line);
+    cursor:pointer; padding:0;
+  }
+  .swatch[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:1px; }
+  .swatch.studio { background:linear-gradient(145deg,#4a4956,#22212b); }
+  .swatch.dark   { background:#0d0d11; }
+  .swatch.light  { background:#f2f2f6; }
+  .swatch.mid    { background:#6f6e7c; }
+  .chip {
+    border:1px solid var(--line); background:var(--surface); color:var(--ink-2);
+    border-radius:7px; padding:.3rem .7rem; font-size:.76rem; font-weight:600;
+    cursor:pointer; text-decoration:none; display:inline-flex; align-items:center;
+  }
+  .chip:hover { border-color:var(--accent); color:var(--accent); }
+  select.chip { width:auto; min-width:9rem; padding:.3rem .5rem; }
+  .chip.danger { color:var(--failed); border-color:var(--failed); }
+  .chip.danger:hover { background:var(--failed-bg); color:var(--failed); }
+
+  /* ── gallery of generations ────────────────────────────── */
+  .gallery {
+    border-left:1px solid var(--line); background:var(--surface-low);
+    display:grid; grid-template-rows:auto auto 1fr auto; overflow:hidden; min-width:0;
+  }
+  .g-search { display:flex; gap:.5rem; padding:.8rem .8rem .5rem; }
+  .g-search .box { position:relative; flex:1; min-width:0; }
+  .g-search .box svg {
+    position:absolute; left:.6rem; top:50%; transform:translateY(-50%);
+    width:16px; height:16px; color:var(--muted); pointer-events:none;
+  }
+  .g-search input { padding-left:2rem; border-radius:999px; }
+  button.upload {
+    display:flex; align-items:center; gap:.4rem; border:0; border-radius:999px;
+    background:var(--primary); color:var(--on-primary); font-weight:600;
+    font-size:.82rem; padding:.45rem .9rem; cursor:pointer; white-space:nowrap;
+  }
+  button.upload svg { width:16px; height:16px; }
+  button.upload:disabled { opacity:.4; cursor:not-allowed; }
+  button.upload.ghost {
+    background:transparent; color:var(--on-surface);
+    box-shadow:inset 0 0 0 1px var(--outline);
+  }
+  button.upload.ghost:hover:not(:disabled) { background:var(--surface-container); }
+
+  .g-filters { display:flex; align-items:center; gap:.2rem; padding:0 .8rem .5rem; }
+  .g-filters .count { margin-left:auto; font-size:.72rem; color:var(--muted); }
+  .g-grid {
+    overflow-y:auto; padding:0 .8rem .8rem;
+    display:grid; grid-template-columns:repeat(2, 1fr); gap:.55rem; align-content:start;
+  }
+  .card {
+    position:relative; border:1.5px solid transparent; border-radius:10px;
+    background:var(--surface-container); overflow:hidden; cursor:pointer;
+    padding:0; display:block; aspect-ratio:1; text-align:left;
+  }
+  .card:hover { border-color:var(--outline); }
+  .card[aria-selected="true"] { border-color:var(--primary); }
+  .card img { width:100%; height:100%; object-fit:cover; display:block; }
+  .card .fallback {
+    width:100%; height:100%; display:grid; place-items:center;
+    color:var(--outline-variant);
+  }
+  .card .fallback svg { width:34px; height:34px; }
+  .card .tag {
+    position:absolute; left:.4rem; top:.4rem; font-size:.6rem; font-weight:700;
+    letter-spacing:.06em; text-transform:uppercase; padding:.12rem .38rem;
+    border-radius:4px; background:var(--surface); color:var(--muted);
+  }
+  .card .tag.running { background:var(--running-bg); color:var(--running); }
+  .card .tag.failed  { background:var(--failed-bg);  color:var(--failed); }
+  .card .tag.queued  { background:var(--queued-bg);  color:var(--queued); }
+  .card .tag.kept    { background:var(--done-bg);    color:var(--done); }
+  .card .cap {
+    position:absolute; inset:auto 0 0 0; padding:.25rem .45rem;
+    background:linear-gradient(transparent, rgba(15,13,19,.92) 55%);
+    font-size:.68rem; color:var(--on-surface); overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap;
+  }
+  .g-foot {
+    border-top:1px solid var(--line); padding:.5rem .8rem;
+    display:flex; align-items:center; gap:.6rem; font-size:.74rem; color:var(--muted);
+  }
+  .pill { font-size:.66rem; font-weight:600; padding:.1rem .42rem .13rem; border-radius:999px;
+          display:inline-flex; align-items:center; gap:.3rem; white-space:nowrap; }
+  .pill::before { content:""; width:5px; height:5px; border-radius:50%; background:currentColor; }
+  .pill.queued{color:var(--queued);background:var(--queued-bg);}
+  .pill.running{color:var(--running);background:var(--running-bg);}
+  .pill.done{color:var(--done);background:var(--done-bg);}
+  .pill.failed{color:var(--failed);background:var(--failed-bg);}
+  .pill.cancelled{color:var(--queued);background:var(--queued-bg);}
+  .bar { height:3px; border-radius:2px; background:var(--sunken); overflow:hidden; }
+  .bar i { display:block; height:100%; width:40%; background:var(--running);
+           animation:slide 1.4s ease-in-out infinite; }
+  @keyframes slide { 0%{transform:translateX(-100%)} 100%{transform:translateX(250%)} }
+  @media (prefers-reduced-motion: reduce) { .bar i { animation:none; width:100%; } }
+  .strip .none { font-size:.82rem; color:var(--muted); padding:.6rem 0; }
+
+  /* ── details dialog ────────────────────────────────────── */
+  dialog { border:1px solid var(--line); border-radius:12px; background:var(--surface-low);
+           color:var(--ink); padding:0; width:min(44rem, 92vw); max-height:82vh; }
+  dialog::backdrop { background:rgba(10,10,16,.5); }
+  .d-head { padding:.9rem 1.1rem; border-bottom:1px solid var(--line);
+            display:flex; align-items:center; gap:.7rem; }
+  .d-head h3 { font-size:1rem; flex:1; }
+  .d-body { padding:1rem 1.1rem; overflow-y:auto; display:flex; flex-direction:column; gap:.8rem; }
+  .kv { display:grid; grid-template-columns:7rem 1fr; gap:.3rem .8rem; font-size:.81rem; margin:0; }
+  .kv dt { color:var(--muted); }
+  dialog.narrow { width:min(26rem, 92vw); }
+  .up-form { display:flex; flex-direction:column; gap:.7rem; }
+  .up-form label { display:flex; flex-direction:column; gap:.25rem; font-size:.73rem;
+                   font-weight:600; letter-spacing:.05em; text-transform:uppercase;
+                   color:var(--muted); }
+  .up-form select { font-size:.85rem; text-transform:none; letter-spacing:0;
+                    font-weight:400; color:var(--on-surface); }
+  .up-note { font-size:.75rem; color:var(--muted); }
+  .up-note.bad { color:var(--failed); }
+  .up-foot { display:flex; gap:.5rem; justify-content:flex-end; }
+  .kv dd { margin:0; overflow-wrap:anywhere; }
+  .log { display:block; width:100%; box-sizing:border-box; margin:0; resize:vertical;
+         background:var(--sunken); border:1px solid var(--line); border-radius:8px;
+         padding:.7rem .85rem; font:12px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace;
+         height:18rem; max-height:60vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere;
+         color:var(--ink); }
+  button.ghost { font-size:.8rem; padding:.34rem .8rem; border-radius:7px;
+                 border:1px solid var(--line); background:transparent; color:var(--ink-2); cursor:pointer; }
+  button.ghost:hover { border-color:var(--accent); color:var(--accent); }
+  button.ghost.copied { border-color:var(--accent); color:var(--accent); }
+  a.out { color:var(--accent); font-size:.81rem; overflow-wrap:anywhere; }
+
+  @media (max-width:1000px) { body { grid-template-columns:4.6rem 1fr; } .panel { display:none; } }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7"
+         stroke-linejoin="round" aria-hidden="true">
+      <path d="M16 3.5 27 9.75v12.5L16 28.5 5 22.25V9.75L16 3.5z"/>
+      <path d="M16 16 27 9.75M16 16v12.5M16 16 5 9.75" opacity=".65"/>
+      <circle cx="16" cy="16" r="2.4" fill="currentColor" stroke="none"/>
+    </svg>
+    <div class="name">AIGenesis <span>· generation</span></div>
+  </div>
+  <div class="head-right">
+    <span class="head-meta" id="head-engine"></span>
+    <span class="out-dir" id="head-out" title="Where finished work is written"></span>
+    <span class="head-meta" id="head-version"></span>
+  </div>
+</header>
+
+<nav class="rail">
+  <button id="rail-fal" aria-current="true" title="Cloud generation">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+    Cloud
+  </button>
+  <button id="rail-comfy" title="Local generation">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg>
+    Local
+  </button>
+</nav>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2 id="p-title">Cloud generation</h2>
+    <p id="p-note">One image in, a textured mesh out.</p>
+  </div>
+
+  <div class="panel-body">
+    <div id="engine-slot"></div>
+
+    <div class="field" id="model-field">
+      <span class="lbl">Model</span>
+      <select id="model"></select>
+    </div>
+
+    <div class="field">
+      <span class="lbl">Image</span>
+      <div class="drop" id="drop" tabindex="0" role="button"
+           aria-label="Choose an image, or drop or paste one">
+        <div class="big">Click, drop or paste an image</div>
+        <div class="small">.png .jpg .jpeg .webp — up to 40 MB</div>
+      </div>
+      <input type="text" id="image" placeholder="…or a path on this machine, or a URL"
+             aria-label="Image path or URL">
+      <div class="drop-path" id="drop-path"></div>
+    </div>
+
+    <!-- No label and no button: the sheet is split the moment an image
+         arrives, and each tile says what it is by what it shows. -->
+    <div id="views-field" hidden>
+      <div class="views" id="views"></div>
+    </div>
+
+    <div class="row" id="photoreal-field" hidden>
+      <div><div class="lbl">Photoreal pass</div><div class="why">Restyle to a photo with Z-Image and cut out with SAM 3 before Trellis</div></div>
+      <label class="sw"><input type="checkbox" id="photoreal"><span></span></label>
+    </div>
+
+    <div class="field">
+      <span class="lbl">Pose</span>
+      <div class="seg" id="pose">
+        <button type="button" data-v="" aria-pressed="true">None</button>
+        <button type="button" data-v="a-pose" aria-pressed="false">A-Pose</button>
+        <button type="button" data-v="t-pose" aria-pressed="false">T-Pose</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><div class="lbl">Texture</div><div class="why">Bake PBR maps where the model offers them</div></div>
+      <label class="sw"><input type="checkbox" id="texture" checked><span></span></label>
+    </div>
+
+    <div class="row">
+      <div><div class="lbl">Name it</div><div class="why">Used for the folder and the USD asset</div></div>
+      <label class="sw"><input type="checkbox" id="use-name"><span></span></label>
+    </div>
+    <div class="field" id="name-field" hidden>
+      <input type="text" id="name" placeholder="hero_prop">
+    </div>
+  </div>
+
+  <div class="panel-foot">
+    <div class="estimate"><span id="est">—</span><span id="est-src"></span></div>
+    <button class="go" id="go" type="button">Generate</button>
+    <div class="hint" id="hint"></div>
+  </div>
+</section>
+
+<main>
+  <div class="viewport" id="viewport">
+    <div class="vp-msg" id="vp-msg">
+      <div class="t">Nothing to show yet</div>
+      <div class="s">Generate something, or pick a finished run below.</div>
+    </div>
+    <div class="vp-bar">
+      <div class="tools" id="vp-modes" role="group" aria-label="Look">
+        <button class="tool" type="button" data-m="textured" aria-pressed="true"
+                title="Textured — the materials the model came with" aria-label="Textured">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M3.2 9.5h17.6M3.2 14.5h17.6M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/>
+          </svg>
+        </button>
+        <button class="tool" type="button" data-m="shaded" aria-pressed="false"
+                title="Shaded — one matte material, so the form has nowhere to hide"
+                aria-label="Shaded">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 21a9 9 0 0 0 0-18" fill="currentColor" opacity=".45" stroke="none"/>
+          </svg>
+        </button>
+        <button class="tool" type="button" data-m="glossy" aria-pressed="false"
+                title="Glossy — highlights show whether the surface is smooth or lumpy"
+                aria-label="Glossy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 21a9 9 0 0 0 0-18" fill="currentColor" opacity=".3" stroke="none"/>
+            <ellipse cx="9.1" cy="8.6" rx="2.5" ry="1.7" transform="rotate(-32 9.1 8.6)"
+                     fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button class="tool" type="button" data-m="normals" aria-pressed="false"
+                title="Normals — flipped faces and hard seams show up as colour"
+                aria-label="Normals">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 12 6.7 6.7M12 12l6.4-2.2M12 12l-1.6 6.7"/>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button class="tool" type="button" data-m="wireframe" aria-pressed="false"
+                title="Wireframe — edges only" aria-label="Wireframe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="12" cy="12" r="9"/>
+            <ellipse cx="12" cy="12" rx="4" ry="9"/>
+            <path d="M3 12h18M4.8 7h14.4M4.8 17h14.4"/>
+          </svg>
+        </button>
+        <span class="tool-sep"></span>
+        <button class="tool" id="vp-edges" type="button" aria-pressed="false"
+                title="Edges — draw the mesh over the surface" aria-label="Edges">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M12 3l9 6-3.5 10.5h-11L3 9z"/>
+            <path d="M12 3v16.5M3 9l14.5 10.5M21 9L6.5 19.5M3 9h18"/>
+          </svg>
+        </button>
+      </div>
+      <span class="vp-title" id="vp-title"></span>
+      <div class="vp-right">
+        <div class="swatches" id="vp-bg" role="group" aria-label="Background">
+          <button class="swatch studio" type="button" data-bg="studio" aria-pressed="true" title="Studio"></button>
+          <button class="swatch dark" type="button" data-bg="dark" aria-pressed="false" title="Dark"></button>
+          <button class="swatch light" type="button" data-bg="light" aria-pressed="false" title="Light"></button>
+          <button class="swatch mid" type="button" data-bg="mid" aria-pressed="false" title="Mid grey"></button>
+        </div>
+        <button class="chip" id="vp-retry" type="button" hidden>Regenerate</button>
+        <button class="chip danger" id="vp-discard" type="button" hidden>Discard</button>
+        <select class="chip" id="vp-output" hidden aria-label="Which output to show"></select>
+        <div class="tools">
+          <button class="tool" id="vp-reset" type="button" title="Frame the model" aria-label="Frame the model">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/>
+              <circle cx="12" cy="12" r="2.6"/>
+            </svg>
+          </button>
+          <a class="tool" id="vp-download" hidden download title="Download this mesh" aria-label="Download this mesh">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/>
+            </svg>
+          </a>
+          <button class="tool" id="vp-details" type="button" title="Run details and log" aria-label="Run details and log">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle cx="12" cy="7.9" r=".9" fill="currentColor" stroke="none"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+    <dl class="vp-info" id="vp-info" hidden></dl>
+    <div class="vp-source" id="vp-source" hidden></div>
+  </div>
+
+</main>
+
+<aside class="gallery">
+  <div class="g-search">
+    <div class="box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>
+      </svg>
+      <input type="search" id="search" placeholder="Search my generations"
+             aria-label="Search my generations">
+    </div>
+    <button class="upload ghost" id="g-download" type="button" disabled
+            title="Download everything this run produced, as a zip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+           stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/>
+      </svg>
+      Download
+    </button>
+    <button class="upload" id="g-upload" type="button" disabled
+            title="Package this generation and publish it to the Asset Library">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+           stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5z"/><path d="M12 12v6M9.4 14.2 12 11.6l2.6 2.6"/>
+      </svg>
+      Upload
+    </button>
+  </div>
+
+  <div class="g-filters" id="g-filters" role="group" aria-label="Show">
+    <button class="tool" type="button" data-f="" aria-pressed="true" title="Everything" aria-label="Everything">
+      <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="7" cy="7" r="1.7"/><circle cx="12" cy="7" r="1.7"/><circle cx="17" cy="7" r="1.7"/><circle cx="7" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="17" cy="12" r="1.7"/><circle cx="7" cy="17" r="1.7"/><circle cx="12" cy="17" r="1.7"/><circle cx="17" cy="17" r="1.7"/></svg>
+    </button>
+    <button class="tool" type="button" data-f="done" aria-pressed="false" title="Finished" aria-label="Finished">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5z"/></svg>
+    </button>
+    <button class="tool" type="button" data-f="running" aria-pressed="false" title="In progress" aria-label="In progress">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.3 6.3l2.8 2.8M14.9 14.9l2.8 2.8M17.7 6.3l-2.8 2.8M9.1 14.9l-2.8 2.8"/></svg>
+    </button>
+    <button class="tool" type="button" data-f="failed" aria-pressed="false" title="Failed" aria-label="Failed">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6M15 9l-6 6"/></svg>
+    </button>
+    <span class="count" id="counts"></span>
+  </div>
+
+  <div class="g-grid" id="runs"></div>
+  <div class="g-foot">
+    <span id="none">Nothing yet.</span>
+    <span id="whoami" style="margin-left:auto"></span>
+  </div>
+</aside>
+
+<dialog id="detail">
+  <div class="d-head">
+    <h3 id="d-title">Run</h3>
+    <span class="pill" id="d-pill"></span>
+    <button class="ghost" id="d-cancel" type="button">Stop</button>
+    <button class="ghost" id="d-copy-log" type="button">Copy log</button>
+    <button class="ghost" id="d-close" type="button">Close</button>
+  </div>
+  <div class="d-body">
+    <dl class="kv" id="d-kv"></dl>
+    <div id="d-outputs"></div>
+    <textarea class="log" id="d-log" readonly wrap="off"></textarea>
+  </div>
+</dialog>
+
+<dialog id="up" class="narrow">
+  <div class="d-head"><h3>Upload to Atlas</h3></div>
+  <div class="d-body">
+    <div class="up-form">
+      <label>Project<select id="up-project"></select></label>
+      <label>Type<select id="up-type"></select></label>
+      <label>Asset<select id="up-asset"></select></label>
+      <div class="up-note" id="up-note"></div>
+    </div>
+    <div class="up-foot">
+      <button class="ghost" id="up-cancel" type="button">Cancel</button>
+      <button class="upload" id="up-go" type="button" disabled>
+        <span>Upload</span>
+      </button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+let MODE = "fal-generate";              // "fal-generate" | "comfyui"
+let CAPS = { kinds: [], models: [] };
+let pose = "";
+let selected = null;                    // the run the viewport is showing
+let stream = null;                      // SSE for the selected run, while it runs
+let viewer = null, viewerMode = "textured", loadedKey = "", loadingKey = "";
+
+// Nothing selected has a mesh, so nothing should be on screen. Every branch of
+// paintViewport that shows a message instead of a model goes through here —
+// otherwise the message paints over the *previous* run's mesh, and the viewport
+// shows a run other than the selected one.
+function clearMesh() {
+  loadedKey = ""; loadingKey = "";
+  // Defensive about the method existing: if this throws, it throws inside
+  // select(), which then never reaches the load — leaving the viewport frozen
+  // on whatever was already there. Losing the clear is the smaller failure.
+  try { viewer?.clear?.(); } catch (err) { console.error("clear failed", err); }
+}
+let viewerEdges = false, viewerBg = "studio";
+let viewerPromise = null;
+
+// The promise is stored *before* the first await, so two callers arriving in
+// the same tick share one renderer. Checking a `viewer` variable instead let
+// the 2.5s refresh slip into the gap while `import()` was still resolving:
+// two mountViewer calls, two canvases stacked in the same box, two scenes —
+// which on screen is one mesh drawn over another and never cleared.
+function getViewer() {
+  if (!viewerPromise) {
+    // __VIEWER_V__ is substituted per request with viewer.js's own fingerprint.
+    // Without it the browser is free to pair a fresh index.html with a cached
+    // viewer.js from an older build — and a page whose script is one generation
+    // behind fails in ways that look like logic bugs, not caching.
+    viewerPromise = import("./viewer.js?v=__VIEWER_V__")
+      .then((mod) => {
+        const v = mod.mountViewer($("viewport"));
+        v.setMode(viewerMode);
+        v.setEdges(viewerEdges);
+        v.setBackground(viewerBg);
+        viewer = v;
+        return v;
+      })
+      .catch((err) => { viewerPromise = null; throw err; });
+  }
+  return viewerPromise;
+}
+
+const LABEL = { "fal-generate": "Cloud", "comfyui": "Local", "fetch": "Fetch",
+                "keep": "Publish" };
+const VIEWABLE = /\.(glb|gltf)$/i;
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail || detail; } catch (e) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+// ── setup ────────────────────────────────────────────────────────────────────
+async function boot() {
+  CAPS = await api("/v1/capabilities");
+  $("head-out").textContent = CAPS.results_dir || "";
+  $("head-out").title = `Finished work is written to ${CAPS.results_dir}`;
+  const health = await api("/v1/health");
+  $("head-version").textContent = "v" + health.version;
+  $("model").innerHTML = CAPS.models
+    .map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
+  const falOk = (CAPS.kinds.find(k => k.kind === "fal-generate") || {}).available;
+  $("rail-fal").disabled = !falOk;
+  $("rail-fal").title = falOk ? "Cloud generation" : "No FAL_KEY in .env";
+  if (!falOk) MODE = "comfyui";
+}
+
+function setMode(mode) {
+  MODE = mode;
+  $("rail-fal").setAttribute("aria-current", String(mode === "fal-generate"));
+  $("rail-comfy").setAttribute("aria-current", String(mode === "comfyui"));
+  $("p-title").textContent = mode === "fal-generate" ? "Cloud generation" : "Local generation";
+  $("p-note").textContent = mode === "fal-generate"
+    ? "One image in, a textured mesh out — run on fal.ai."
+    : "Trellis2 on this machine's GPU, through the bundled ComfyUI.";
+  // No workflow picker for local: there is one bundled graph and the service
+  // defaults to it. A dropdown with a single entry is a decision nobody has.
+  $("model-field").hidden = mode !== "fal-generate";
+  // Only the local graph has four view inputs; fal takes one image.
+  $("views-field").hidden = mode !== "comfyui";
+  // Offered only where the server ships the graph: a toggle that submits a
+  // workflow name the service then refuses is worse than no toggle.
+  $("photoreal-field").hidden =
+    mode !== "comfyui" || !(CAPS.workflows || []).includes("image23d_mac_photoreal");
+  if (mode === "comfyui") autoSplit();
+  paintEngine();
+  estimate();
+}
+$("rail-fal").onclick = () => setMode("fal-generate");
+$("rail-comfy").onclick = () => setMode("comfyui");
+
+// ── the engine behind local generation ───────────────────────────────────────
+async function paintEngine() {
+  const slot = $("engine-slot");
+  if (MODE !== "comfyui") { slot.innerHTML = ""; $("go").disabled = false; return; }
+  const s = await api("/v1/comfyui");
+  $("head-engine").innerHTML = s.running
+    ? '<b>ComfyUI</b> running' : (s.starting ? '<b>ComfyUI</b> starting…' : "");
+  if (s.running) {
+    slot.innerHTML = `<div class="engine ok">ComfyUI is running at ${esc(s.url)}</div>`;
+    $("go").disabled = false;
+  } else if (s.starting) {
+    // Importing custom nodes takes minutes on a full install. Saying so beats
+    // an idle Start button that invites a second engine onto the same port.
+    slot.innerHTML = `<div class="engine">ComfyUI is starting — loading custom
+      nodes, which takes a few minutes.</div>`;
+    $("go").disabled = true;
+  } else if (s.installed) {
+    slot.innerHTML = `<div class="engine">ComfyUI is not running.
+      <button type="button" id="start-comfy">Start it</button></div>`;
+    $("go").disabled = true;
+    $("start-comfy").onclick = async (e) => {
+      e.target.disabled = true;
+      e.target.textContent = "Starting…";
+      try { await api("/v1/comfyui/start", { method: "POST" }); }
+      catch (err) { $("hint").className = "hint bad"; $("hint").textContent = err.message; }
+      paintEngine();
+    };
+  } else {
+    slot.innerHTML = `<div class="engine bad">ComfyUI is not installed on this
+      machine. Launch AIGenesis once to download the engine.</div>`;
+    $("go").disabled = true;
+  }
+}
+
+// ── image ────────────────────────────────────────────────────────────────────
+// The browser withholds a picked file's path, and rightly — so the bytes come
+// across and the service says where it put them. The path box stays for a file
+// already on this disk, or a URL, which needs no copy at all.
+const picker = document.createElement("input");
+picker.type = "file";
+picker.accept = ".png,.jpg,.jpeg,.webp";
+picker.onchange = () => { if (picker.files.length) sendImage(picker.files[0]); };
+
+async function sendImage(file) {
+  const drop = $("drop"), note = $("drop-path"), hint = $("hint");
+  drop.classList.add("busy");
+  note.textContent = `Uploading ${file.name}…`;
+  const body = new FormData();
+  body.append("file", file, file.name);
+  try {
+    const res = await fetch("/v1/uploads", { method: "POST", body });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { detail = (await res.json()).detail || detail; } catch (e) {}
+      throw new Error(detail);
+    }
+    const up = await res.json();
+    $("image").value = up.path;
+    showPreview(file, up);
+    autoSplit();
+    hint.className = "hint"; hint.textContent = "";
+  } catch (err) {
+    note.textContent = "";
+    hint.className = "hint bad"; hint.textContent = err.message;
+  } finally {
+    drop.classList.remove("busy");
+  }
+}
+
+function showPreview(file, up) {
+  const drop = $("drop");
+  const url = URL.createObjectURL(file);
+  drop.classList.add("has-image");
+  drop.innerHTML = "";
+  const img = new Image();
+  img.alt = up.name || file.name;
+  img.src = url;
+  // Revoked once painted: an object URL per pick is a leak that only shows up
+  // after an afternoon of iterating on the same asset.
+  img.onload = () => URL.revokeObjectURL(url);
+  drop.appendChild(img);
+  const size = up.bytes > 1048576
+    ? (up.bytes / 1048576).toFixed(1) + " MB" : Math.round(up.bytes / 1024) + " KB";
+  $("drop-path").innerHTML = `<b>${esc(up.name || file.name)}</b> · ${size} · click to replace`;
+}
+
+function resetDrop() {
+  const drop = $("drop");
+  drop.classList.remove("has-image");
+  drop.innerHTML = `<div class="big">Click, drop or paste an image</div>
+    <div class="small">.png .jpg .jpeg .webp — up to 40 MB</div>`;
+  $("drop-path").textContent = "";
+}
+
+$("drop").onclick = () => picker.click();
+$("drop").onkeydown = (e) => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); picker.click(); }
+};
+["dragenter", "dragover"].forEach(ev => $("drop").addEventListener(ev, (e) => {
+  e.preventDefault(); $("drop").classList.add("over");
+}));
+["dragleave", "drop"].forEach(ev => $("drop").addEventListener(ev, (e) => {
+  e.preventDefault(); $("drop").classList.remove("over");
+}));
+$("drop").addEventListener("drop", (e) => {
+  const f = e.dataTransfer.files[0];
+  if (f) sendImage(f);
+});
+
+// Paste handles both: a screenshot straight off the clipboard, and a path
+// copied out of Explorer. The first is the one people actually reach for.
+document.addEventListener("paste", (e) => {
+  const data = e.clipboardData;
+  if (!data) return;
+  const item = [...(data.items || [])].find(i => i.type.startsWith("image/"));
+  if (item) {
+    const f = item.getAsFile();
+    if (f) { e.preventDefault(); sendImage(f); return; }
+  }
+  const text = data.getData?.("text") || "";
+  if (text && /[\\/]/.test(text) && document.activeElement !== $("image")) {
+    $("image").value = text.trim();
+    resetDrop();
+  }
+});
+
+$("image").addEventListener("input", () => {
+  if ($("drop").classList.contains("has-image")) resetDrop();
+  autoSplit();
+});
+
+// ── controls ─────────────────────────────────────────────────────────────────
+$("pose").onclick = (e) => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  pose = b.dataset.v;
+  [...$("pose").children].forEach(c => c.setAttribute("aria-pressed", String(c === b)));
+};
+$("use-name").onchange = () => { $("name-field").hidden = !$("use-name").checked; };
+$("model").onchange = () => estimate();
+
+// ── estimate, from this machine's own history ────────────────────────────────
+// Not a fixed number quoted per model: the service records how long each kind
+// actually took here, so the median of recent runs is both honest and free.
+async function estimate() {
+  const data = await api(`/v1/jobs?kind=${MODE}&state=done&limit=12`);
+  const times = data.jobs
+    .map(j => Object.values(j.timings || {}).reduce((a, b) => a + b, 0))
+    .filter(t => t > 0).sort((a, b) => a - b);
+  if (!times.length) { $("est").textContent = "No timing yet"; $("est-src").textContent = ""; return; }
+  const mid = times[Math.floor(times.length / 2)];
+  $("est").textContent = mid < 90 ? `~${Math.round(mid)}s` : `~${Math.round(mid / 60)} min`;
+  $("est-src").textContent = `median of ${times.length} here`;
+}
+
+// ── turnaround views ─────────────────────────────────────────
+// Shown in reading order — front, left, right, back — but sent to the graph in
+// the order its image inputs are numbered, which is front, back, left, right.
+// The two are not the same and the mapping lives in exactly one place: SLOTS
+// for the eye, GRAPH_ORDER for the wire.
+const SLOTS = ["front", "left", "right", "back"];
+const GRAPH_ORDER = ["front", "back", "left", "right"];
+let VIEWS = { front: "", back: "", left: "", right: "" };
+let splitOf = "";                      // the sheet the current views came from
+
+// A figure, not a photo icon: these tiles hold views of one thing from four
+// sides, and a standing silhouette says that without a caption.
+const FIGURE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="4.6" r="2.6"/><path d="M12 7.6v7M8 10.5h8M9.5 21l2.5-6.4 2.5 6.4"/></svg>`;
+
+function paintViews() {
+  const box = $("views");
+  box.innerHTML = "";
+  for (const name of SLOTS) {
+    const path = VIEWS[name];
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "slot" + (path ? " set" : "");
+    // The only place the view is named. Not drawn on the tile — hover and
+    // screen readers get it, the panel stays a row of pictures.
+    el.title = path ? name : `${name} — click to choose an image`;
+    el.setAttribute("aria-label", el.title);
+    el.innerHTML = path
+      ? `<img alt="" src="/v1/source?path=${encodeURIComponent(path)}">`
+      : FIGURE;
+    const img = el.querySelector("img");
+    if (img) img.onload = () => fitTiles(img);
+    el.onclick = () => pickView(name);
+    box.appendChild(el);
+  }
+}
+
+// All four tiles take one shape — the first panel's. Panels off one sheet share
+// its height and differ only slightly in width, so one ratio fits them all and
+// keeps the row even; per-tile ratios would make a ragged strip of boxes.
+// Clamped because a freak panel — a sliver, or a sheet cut the wrong way —
+// should not turn the row into a hairline or a wall.
+function fitTiles(img) {
+  const w = img.naturalWidth, h = img.naturalHeight;
+  if (!w || !h) return;
+  const box = $("views");
+  if (box.dataset.ratioFrom === img.src) return;
+  box.dataset.ratioFrom = img.src;
+  box.style.setProperty("--ratio", Math.min(2.2, Math.max(0.4, w / h)).toFixed(3));
+}
+
+// One picker, retargeted: four hidden file inputs would be four things to keep
+// in step for no gain.
+const viewPicker = document.createElement("input");
+viewPicker.type = "file";
+viewPicker.accept = ".png,.jpg,.jpeg,.webp";
+let pickingFor = "";
+viewPicker.onchange = async () => {
+  const file = viewPicker.files[0];
+  viewPicker.value = "";
+  if (!file || !pickingFor) return;
+  const name = pickingFor;
+  const tile = $("views").children[SLOTS.indexOf(name)];
+  if (tile) tile.classList.add("busy");
+  try {
+    const body = new FormData();
+    body.append("file", file, file.name);
+    const res = await fetch("/v1/uploads", { method: "POST", body });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { detail = (await res.json()).detail || detail; } catch (e) {}
+      throw new Error(detail);
+    }
+    VIEWS[name] = (await res.json()).path;
+    paintViews();
+    estimate();
+  } catch (err) {
+    if (tile) tile.classList.remove("busy");
+    $("hint").className = "hint bad";
+    $("hint").textContent = err.message;
+  }
+};
+
+function pickView(name) { pickingFor = name; viewPicker.click(); }
+
+// Split as soon as there is something to split, rather than behind a button: a
+// turnaround sheet has exactly one thing anyone wants done to it, and asking
+// first is a question with one answer.
+let splitTimer = null;
+function autoSplit() {
+  clearTimeout(splitTimer);
+  splitTimer = setTimeout(runSplit, 350);
+}
+
+async function runSplit() {
+  const src = $("image").value.trim();
+  if (MODE !== "comfyui" || !src || src === splitOf) return;
+  splitOf = src;
+  const busy = () => $("views").querySelectorAll(".slot");
+  busy().forEach(s => s.classList.add("busy"));
+  try {
+    const res = await api("/v1/turnaround/split", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: src })
+    });
+    const panels = res.panels || [];
+    VIEWS = { front: "", back: "", left: "", right: "" };
+    delete $("views").dataset.ratioFrom;      // a new sheet, a new shape
+    // One panel means it was never a sheet — a single drawing of one thing.
+    // Filling four slots from it would claim four views that do not exist.
+    if (panels.length > 1) {
+      (res.suggested || []).forEach((view, i) => {
+        if (view && panels[i]) VIEWS[view] = panels[i];
+      });
+    }
+    paintViews();
+    if (panels.length > 1 && !res.detected) {
+      // No visible text, but the tiles should not look confidently right when
+      // the panels were guessed at even quarters.
+      busy().forEach(s => { s.title += " — panels were guessed, not detected"; });
+    }
+  } catch (err) {
+    // A file that is not a sheet is not worth shouting about — the single
+    // image still generates on its own.
+    VIEWS = { front: "", back: "", left: "", right: "" };
+    paintViews();
+  } finally {
+    busy().forEach(s => s.classList.remove("busy"));
+  }
+}
+
+// ── submit ───────────────────────────────────────────────────────────────────
+$("go").onclick = async () => {
+  const hint = $("hint");
+  const image = $("image").value.trim();
+  if (!image) {
+    hint.className = "hint bad";
+    hint.textContent = "Give it an image first.";
+    return;
+  }
+  const params = { image };
+  const provenance = { pose, texture: $("texture").checked };
+  if ($("use-name").checked && $("name").value.trim()) params.name = $("name").value.trim();
+  if (MODE === "fal-generate") {
+    params.model_id = $("model").value;
+    provenance.model = $("model").selectedOptions[0].textContent;
+  } else {
+    provenance.model = "Trellis2 (local)";
+    if (!$("photoreal-field").hidden && $("photoreal").checked) {
+      params.workflow = "image23d_mac_photoreal";
+      provenance.model = "Z-Image photoreal → SAM 3 → Trellis2 (local)";
+    }
+    // Sent full length, blanks included: the graph's view inputs are matched by
+    // position, so a missing back view has to stay a hole rather than let the
+    // left drawing slide into its place.
+    const views = GRAPH_ORDER.map(v => VIEWS[v] || "");
+    if (views.some(Boolean)) {
+      params.views = views;
+      params.image = VIEWS.front || image;   // the front is the primary
+      provenance.views = GRAPH_ORDER.filter(v => VIEWS[v]);
+    }
+  }
+  try {
+    const res = await api("/v1/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: MODE, params, provenance })
+    });
+    hint.className = "hint"; hint.textContent = "Queued.";
+    await refresh();
+    select(res.job);           // follow the run you just started
+  } catch (err) {
+    hint.className = "hint bad";
+    hint.textContent = err.message;
+  }
+};
+
+// ── the gallery ──────────────────────────────────────────────────────────────
+let filter = "";
+
+// The card shows the *source image*, not a render of the mesh — the service
+// has no thumbnails of its own yet, and the picture a generation came from is
+// what people recognise it by anyway. A run with no local image gets a glyph.
+function runCard(job) {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.className = "card";
+  el.setAttribute("aria-selected", String(job.id === selected));
+  const title = job.params.name || (job.provenance || {}).model
+                || LABEL[job.kind] || job.kind;
+  const src = job.params.image || "";
+  const local = src && !/^https?:/i.test(src);
+  const onShare = !!(job.provenance || {}).nas_key;
+  const tag = onShare ? "kept" : job.state;
+  const label = onShare ? "on share" : job.state;
+
+  el.innerHTML =
+    (local
+      ? `<img alt="" loading="lazy" src="/v1/source?path=${encodeURIComponent(src)}">`
+      : `<div class="fallback"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="1.4" stroke-linejoin="round"><path d="M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5z"/>
+           <path d="M12 12 20 8M12 12v8.5M12 12 4 8"/></svg></div>`) +
+    `<span class="tag ${tag}">${esc(label)}</span>` +
+    `<span class="cap">${esc(title)}</span>`;
+
+  const img = el.querySelector("img");
+  if (img) img.onerror = () => {
+    img.replaceWith(Object.assign(document.createElement("div"),
+      { className: "fallback", textContent: "" }));
+  };
+  el.title = `${title} — ${label}, ${when(job)}`;
+  el.onclick = () => select(job.id);
+  return el;
+}
+
+$("g-filters").onclick = (e) => {
+  const b = e.target.closest("button[data-f]");
+  if (!b) return;
+  filter = b.dataset.f;
+  [...$("g-filters").querySelectorAll("button[data-f]")]
+    .forEach(c => c.setAttribute("aria-pressed", String(c === b)));
+  refresh();
+};
+
+function when(job) {
+  if (job.finished_at && job.started_at) {
+    const s = job.finished_at - job.started_at;
+    return s < 90 ? `${s.toFixed(1)}s` : `${(s / 60).toFixed(1)} min`;
+  }
+  if (job.stage) return job.stage;
+  return new Date(job.created_at * 1000).toLocaleTimeString();
+}
+
+async function refresh() {
+  const q = $("search").value.trim();
+  const data = await api("/v1/jobs?limit=120"
+    + (q ? "&q=" + encodeURIComponent(q) : "")
+    + (filter ? "&state=" + filter : ""));
+  const runs = $("runs");
+  runs.innerHTML = "";
+  for (const job of data.jobs) runs.appendChild(runCard(job));
+  $("none").hidden = data.jobs.length > 0;
+  const total = Object.values(data.counts || {}).reduce((a, b) => a + b, 0);
+  $("counts").textContent = data.jobs.length === total
+    ? `${total}` : `${data.jobs.length} of ${total}`;
+
+  if (selected) {
+    const job = data.jobs.find(j => j.id === selected);
+    if (job) await paintViewport(job);
+  } else {
+    // Open showing the newest finished result rather than an empty stage: a
+    // tool that starts blank shows nothing about what it does.
+    const first = data.jobs.find(j => j.state === "done" && (j.outputs || []).some(o => VIEWABLE.test(o)));
+    if (first) select(first.id);
+  }
+  return data;
+}
+$("search").oninput = () => refresh();
+
+// ── the viewport ─────────────────────────────────────────────────────────────
+async function select(id) {
+  // Emptied on the way in, not when the new mesh lands. Keeping the old model
+  // up during the download hid the switch behind whatever was already there,
+  // so the viewport could sit on a run other than the selected one for as long
+  // as the load took — a few honest seconds of "Loading…" is the better trade.
+  if (id !== selected) clearMesh();
+  selected = id;
+  [...$("runs").children].forEach(c => c.setAttribute("aria-selected", "false"));
+  if (stream) { stream.close(); stream = null; }
+  const job = await api("/v1/jobs/" + id);
+  await refresh();
+  await paintViewport(job);
+  if (job.state === "queued" || job.state === "running") {
+    stream = new EventSource(`/v1/jobs/${id}/events`);
+    stream.addEventListener("state", () => refresh());
+    stream.addEventListener("end", () => {
+      stream.close(); stream = null;
+      loadedKey = "";                    // the outputs just changed
+      refresh(); estimate();
+    });
+  }
+}
+
+// The image this came from, kept in the corner: judging a generation means
+// comparing it with what was asked for, and that is otherwise two clicks away.
+function paintSource(job) {
+  const box = $("vp-source");
+  const src = job.params.image || "";
+  if (!src || /^https?:/i.test(src)) { box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = `<img alt="Source image" src="/v1/source?path=${encodeURIComponent(src)}">` +
+    `<span class="cap">source</span>`;
+  box.firstChild.onerror = () => { box.hidden = true; };
+}
+
+function vpMessage(title, sub, bad, jobIdForLog) {
+  $("vp-msg").className = "vp-msg" + (bad ? " bad" : "");
+  $("vp-msg").innerHTML = `<div class="t">${esc(title)}</div>` +
+    (sub ? `<div class="s">${esc(sub)}</div>` : "") +
+    // Plain text in the overlay is easy to miss and, before this, was not
+    // even selectable (the overlay is pointer-events:none so drags reach the
+    // viewport behind it) — a real button that opens the full, copyable log
+    // is the point of this being here at all.
+    (bad && jobIdForLog ? `<button type="button" class="ghost view-log">View error log</button>` : "");
+  $("vp-msg").hidden = false;
+  if (bad && jobIdForLog) {
+    $("vp-msg").querySelector(".view-log").onclick = () => openDetails(jobIdForLog);
+  }
+}
+
+async function openDetails(jobId) {
+  if (!jobId) return;
+  paintDetail(await api("/v1/jobs/" + jobId));
+  $("detail").showModal();
+}
+
+async function paintViewport(job) {
+  $("vp-title").textContent = job.params.name || (job.provenance || {}).model || job.kind;
+  const viewable = (job.outputs || [])
+    .map((path, index) => ({ path, index }))
+    .filter(o => VIEWABLE.test(o.path));
+
+  const pick = $("vp-output");
+  pick.hidden = viewable.length < 2;
+  if (viewable.length > 1 && pick.dataset.job !== job.id) {
+    pick.dataset.job = job.id;
+    pick.innerHTML = viewable.map(o =>
+      `<option value="${o.index}">${esc(o.path.split(/[\\/]/).pop())}</option>`).join("");
+  }
+
+  paintSource(job);
+  paintActions(job);
+  paintUpload(job);
+  paintDownload(job);
+
+  if (job.state === "running" || job.state === "queued") {
+    vpMessage(job.state === "queued" ? "Queued" : (job.stage || "Running"),
+              "The result appears here when it finishes.");
+    $("vp-info").hidden = true; $("vp-download").hidden = true;
+    clearMesh();
+    return;
+  }
+  if (job.state === "failed") {
+    vpMessage("This run failed", job.message || "", true, job.id);
+    $("vp-info").hidden = true; $("vp-download").hidden = true;
+    clearMesh();
+    return;
+  }
+  if (!viewable.length) {
+    vpMessage("Nothing to show", "This run produced no mesh a viewer can open.");
+    $("vp-info").hidden = true; $("vp-download").hidden = true;
+    clearMesh();
+    return;
+  }
+
+  const index = Number(pick.value || viewable[0].index);
+  $("vp-download").hidden = false;
+  $("vp-download").href = `/v1/jobs/${job.id}/artifacts/${index}`;
+  await showMesh(job.id, index);
+}
+
+async function showMesh(jobId, index) {
+  const key = `${jobId}:${index}`;
+  if (key === loadedKey) return;             // already on screen; do not reload 33 MB
+  // loadedKey is only set once the mesh has *arrived*, so without this the 2.5s
+  // poll starts the same download again every tick while it is still running —
+  // and since each load invalidates the one before it, a mesh big enough to
+  // take longer than the poll interval never appears at all.
+  if (key === loadingKey) return;
+  loadingKey = key;
+  let v;
+  try {
+    // three.js only when there is something to show — the strip should not pay
+    // for a renderer on a machine that has generated nothing yet.
+    if (!viewer) vpMessage("Starting the viewer…");
+    v = await getViewer();
+  } catch (err) {
+    loadingKey = "";
+    vpMessage("Could not start the 3D viewer", err.message, true);
+    return;
+  }
+  vpMessage("Loading…");
+  try {
+    const info = await v.load(`/v1/jobs/${jobId}/artifacts/${index}`);
+    // null means a newer load overtook this one — it owns the screen now, and
+    // saying anything here would describe a mesh nobody is looking at.
+    if (info === null) return;
+    loadedKey = key;
+    $("vp-msg").hidden = true;
+    $("vp-info").hidden = false;
+    $("vp-info").innerHTML =
+      `<dt>Topology</dt><dd>${esc(info.topology)}</dd>` +
+      `<dt>Faces</dt><dd>${info.faces.toLocaleString()}</dd>` +
+      `<dt>Vertices</dt><dd>${info.vertices.toLocaleString()}</dd>` +
+      (info.meshes > 1 ? `<dt>Meshes</dt><dd>${info.meshes}</dd>` : "");
+  } catch (err) {
+    loadedKey = "";
+    $("vp-info").hidden = true;
+    // A GLB using Draco or meshopt lands here. Naming the reason beats "failed".
+    vpMessage("Could not open this mesh", err.message || String(err), true);
+  } finally {
+    if (loadingKey === key) loadingKey = "";
+  }
+}
+
+$("vp-modes").onclick = (e) => {
+  const b = e.target.closest("button[data-m]");
+  if (!b) return;
+  viewerMode = b.dataset.m;
+  if (viewer) viewer.setMode(viewerMode);
+  $("vp-modes").querySelectorAll("button[data-m]")
+    .forEach(c => c.setAttribute("aria-pressed", String(c === b)));
+  // Edges over a pure wireframe would be the same lines drawn twice.
+  $("vp-edges").disabled = viewerMode === "wireframe";
+};
+
+$("vp-edges").onclick = () => {
+  viewerEdges = !viewerEdges;
+  $("vp-edges").setAttribute("aria-pressed", String(viewerEdges));
+  if (viewer) viewer.setEdges(viewerEdges);
+};
+
+$("vp-bg").onclick = (e) => {
+  const b = e.target.closest("button[data-bg]");
+  if (!b) return;
+  viewerBg = b.dataset.bg;
+  if (viewer) viewer.setBackground(viewerBg);
+  [...$("vp-bg").children].forEach(c => c.setAttribute("aria-pressed", String(c === b)));
+};
+$("vp-reset").onclick = () => viewer && viewer.resetView();
+$("vp-output").onchange = async () => {
+  if (!selected) return;
+  loadedKey = "";
+  await paintViewport(await api("/v1/jobs/" + selected));
+};
+
+// ── upload to the Asset Library ──────────────────────────────────────────────
+// The Keep seam: package the generation with usd-packager and publish it. Only
+// a finished run has anything to publish, and one already published has an
+// asset id — saying so beats letting someone create a second copy of it.
+function paintUpload(job) {
+  const btn = $("g-upload");
+  const key = (job.provenance || {}).nas_key;
+  if (key) {
+    btn.disabled = true;
+    btn.lastChild.textContent = " On share";
+    btn.title = `Already written to ${key}`;
+    return;
+  }
+  btn.disabled = job.state !== "done";
+  btn.lastChild.textContent = " Upload";
+  btn.title = job.state === "done"
+    ? "Package this generation and copy it to the share"
+    : "Only a finished run can be uploaded";
+}
+
+// Everything the run produced, not just the mesh on screen: a textured result
+// is a GLB and its textures, and on a shared server the files are on the
+// server's disk — so this is the only way the person who made them gets them.
+function paintDownload(job) {
+  const btn = $("g-download");
+  const has = job.state === "done" && (job.outputs || []).length > 0;
+  btn.disabled = !has;
+  btn.title = has
+    ? `Download all ${job.outputs.length} file(s) from this run, as a zip`
+    : "Only a finished run has files to download";
+}
+
+$("g-download").onclick = () => {
+  if (!selected) return;
+  // A plain navigation: the response is an attachment, so the browser saves it
+  // rather than leaving the page. No blob in memory, so a 2 GB run is fine.
+  window.location.href = `/v1/jobs/${selected}/download`;
+};
+
+// Upload is two things in one press: the package onto the share, then the row
+// in Atlas that points at it. The row needs a destination, and the service
+// refuses to guess a project — so the destination is asked for first, and the
+// lists come from AWS rather than being typed.
+let atlasCache = { projects: null, types: null };
+
+$("g-upload").onclick = async () => {
+  if (!selected) return;
+  const note = $("up-note");
+  note.className = "up-note";
+  note.textContent = "Loading projects…";
+  $("up-go").disabled = true;
+  $("up").showModal();
+
+  const who = await api("/v1/atlas/status").catch(() => ({ signed_in: false }));
+  if (!who.signed_in) {
+    note.className = "up-note bad";
+    note.textContent = who.detail || "Not signed in to Atlas.";
+    return;
+  }
+  try {
+    atlasCache.projects = atlasCache.projects || (await api("/v1/atlas/projects")).projects;
+    fill($("up-project"), atlasCache.projects, "Choose a project");
+    atlasCache.types = atlasCache.types || (await api("/v1/atlas/types")).types;
+    fill($("up-type"), atlasCache.types, "Choose a type");
+    $("up-asset").innerHTML = '<option value="">Choose a project and type first</option>';
+    note.textContent = `Signed in as ${who.email}`;
+  } catch (err) {
+    note.className = "up-note bad";
+    note.textContent = err.message;
+  }
+};
+
+function fill(sel, rows, placeholder) {
+  sel.innerHTML = `<option value="">${esc(placeholder)}</option>` +
+    (rows || []).map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("");
+}
+
+// The asset list depends on both, so it is refetched whenever either changes —
+// an asset from the previous project would be a row pointing into the wrong one.
+async function loadAssets() {
+  const project = $("up-project").value, type = $("up-type").value;
+  const sel = $("up-asset"), note = $("up-note");
+  $("up-go").disabled = true;
+  if (!project || !type) {
+    sel.innerHTML = '<option value="">Choose a project and type first</option>';
+    return;
+  }
+  sel.innerHTML = '<option value="">Loading…</option>';
+  try {
+    const res = await api(`/v1/atlas/assets?project_id=${encodeURIComponent(project)}`
+                          + `&type_id=${encodeURIComponent(type)}`);
+    fill(sel, res.assets, res.assets.length ? "Choose an asset" : "No assets of this type");
+    note.className = "up-note";
+    note.textContent = `${res.assets.length} asset(s)`;
+  } catch (err) {
+    sel.innerHTML = '<option value="">—</option>';
+    note.className = "up-note bad";
+    note.textContent = err.message;
+  }
+}
+$("up-project").onchange = loadAssets;
+$("up-type").onchange = loadAssets;
+$("up-asset").onchange = () => { $("up-go").disabled = !$("up-asset").value; };
+$("up-cancel").onclick = () => $("up").close();
+
+$("up-go").onclick = async () => {
+  const body = {
+    project_id: $("up-project").value,
+    product_type_id: $("up-type").value,
+    asset_id: $("up-asset").value,
+  };
+  $("up-go").disabled = true;
+  try {
+    const res = await api(`/v1/jobs/${selected}/keep`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    $("up").close();
+    if (res.already) {
+      vpMessage("Already on the share", res.nas_key);
+    } else {
+      await refresh();
+      select(res.job);            // the packaging run, so its log is visible
+    }
+  } catch (err) {
+    $("up-note").className = "up-note bad";
+    $("up-note").textContent = err.message;
+    $("up-go").disabled = false;
+  }
+};
+
+// ── regenerate / discard ─────────────────────────────────────────────────────
+// Offered on anything finished, not only failures: Trellis is stochastic, so
+// "run that again" is a real request for a result you simply did not like.
+function paintActions(job) {
+  const terminal = ["done", "failed", "cancelled"].includes(job.state);
+  $("vp-retry").hidden = !terminal;
+  $("vp-retry").textContent = job.state === "done" ? "Run again" : "Regenerate";
+  $("vp-discard").hidden = !terminal;
+  resetDiscard();
+}
+
+$("vp-retry").onclick = async () => {
+  if (!selected) return;
+  const btn = $("vp-retry");
+  btn.disabled = true;
+  try {
+    const res = await api(`/v1/jobs/${selected}/retry`, { method: "POST" });
+    await refresh();
+    select(res.job);              // follow the new run, not the old one
+  } catch (err) {
+    vpMessage("Could not start it again", err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// Two clicks rather than a confirm() dialog: a modal blocks the page and is a
+// heavier interruption than deleting one run deserves, and the second click
+// lands in the same place as the first.
+let discardArmed = null;
+function resetDiscard() {
+  clearTimeout(discardArmed);
+  discardArmed = null;
+  $("vp-discard").textContent = "Discard";
+  $("vp-discard").classList.add("danger");
+}
+
+$("vp-discard").onclick = async () => {
+  if (!selected) return;
+  const btn = $("vp-discard");
+  if (!discardArmed) {
+    btn.textContent = "Delete this run?";
+    discardArmed = setTimeout(resetDiscard, 4000);
+    return;
+  }
+  clearTimeout(discardArmed);
+  discardArmed = null;
+  btn.disabled = true;
+  try {
+    const gone = selected;
+    const res = await fetch(`/v1/jobs/${gone}`, { method: "DELETE" });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const out = await res.json();
+    selected = null;              // so refresh picks the next run to show
+    loadedKey = "";
+    $("vp-info").hidden = true;
+    vpMessage("Discarded", out.files ? `${out.files} file(s) deleted.` : "");
+    await refresh();
+  } catch (err) {
+    vpMessage("Could not discard it", err.message, true);
+  } finally {
+    btn.disabled = false;
+    resetDiscard();
+  }
+};
+
+// ── details ──────────────────────────────────────────────────────────────────
+$("vp-details").onclick = () => openDetails(selected);
+
+function paintDetail(job) {
+  $("d-title").textContent = job.params.name || LABEL[job.kind] || job.kind;
+  $("d-pill").className = "pill " + job.state;
+  $("d-pill").textContent = job.state;
+  $("d-cancel").hidden = !(job.state === "queued" || job.state === "running");
+  const rows = [];
+  for (const [k, v] of Object.entries(job.provenance || {}))
+    if (v !== "" && v !== false) rows.push([k, typeof v === "object" ? JSON.stringify(v) : v]);
+  for (const [k, v] of Object.entries(job.params || {})) rows.push([k, v]);
+  if (job.message) rows.push(["message", job.message]);
+  if (job.reason_code) rows.push(["reason", job.reason_code]);
+  if (Object.keys(job.timings || {}).length)
+    rows.push(["timing", Object.entries(job.timings).map(([k, v]) => `${k} ${v}s`).join(", ")]);
+  $("d-kv").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  $("d-outputs").innerHTML = (job.outputs || []).map((p, i) =>
+    `<div><a class="out" href="/v1/jobs/${job.id}/artifacts/${i}" download>${esc(p)}</a></div>`).join("");
+  $("d-log").value = (job.logs || []).join("\n") || "No output yet.";
+  $("d-log").scrollTop = $("d-log").scrollHeight;
+}
+
+$("d-close").onclick = () => $("detail").close();
+
+$("d-copy-log").onclick = async () => {
+  const text = $("d-log").value;
+  const btn = $("d-copy-log");
+  try {
+    // Clipboard API needs a secure context, but http://127.0.0.1 counts as
+    // one (browsers treat loopback as secure) — this is exactly that origin.
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Fallback for anything that blocks the Clipboard API outright: select
+    // the textarea's own content and let the browser's native copy handle it.
+    $("d-log").select();
+    document.execCommand("copy");
+    window.getSelection()?.removeAllRanges();
+  }
+  btn.textContent = "Copied";
+  btn.classList.add("copied");
+  setTimeout(() => { btn.textContent = "Copy log"; btn.classList.remove("copied"); }, 1500);
+};
+$("d-cancel").onclick = async () => {
+  if (!selected) return;
+  await api(`/v1/jobs/${selected}/cancel`, { method: "POST" });
+  refresh();
+};
+
+// ── go ───────────────────────────────────────────────────────────────────────
+// Worth stating plainly rather than leaving people to wonder why a colleague's
+// run is missing: on a shared service each person sees only their own.
+api("/v1/whoami").then((me) => {
+  $("whoami").textContent = me.label;
+  $("whoami").title = me.detail;
+}).catch(() => {});
+
+paintViews();
+boot().then(() => { setMode(MODE); refresh(); estimate(); });
+// A poll as well as the stream: the stream follows only the selected run, and
+// the strip has to notice the queue moving without one.
+setInterval(refresh, 2500);
+setInterval(() => { if (MODE === "comfyui") paintEngine(); }, 4000);
+</script>
+</body>
+</html>

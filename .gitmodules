@@ -1,0 +1,11 @@
+[submodule "vendor/ComfyUI/ComfyUI"]
+	path = vendor/ComfyUI/ComfyUI
+	url = https://github.com/Comfy-Org/ComfyUI
+	branch = master
+[submodule "vendor/UniRig"]
+	path = vendor/UniRig
+	url = https://github.com/VAST-AI-Research/UniRig
+[submodule "vendor/usd_packager"]
+	path = vendor/usd_packager
+	url = https://github.com/mihira-studios/usd_packager
+	branch = main

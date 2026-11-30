@@ -1,0 +1,9 @@
+{
+  "_comment": "Copy to setup_config.json and fill in your values. All keys are optional.",
+
+  "COMFYUI_ZIP_URL": "https://your-s3-bucket.s3.amazonaws.com/releases/ComfyUI-Easy-Install.zip",
+
+  "UNIRIG_GIT_URL": "https://github.com/VAST-AI-Research/UniRig.git",
+
+  "INSTALL_DIR": "C:\\mihira\\asset-3d-generator"
+}

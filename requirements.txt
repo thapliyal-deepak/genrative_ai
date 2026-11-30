@@ -1,0 +1,33 @@
+# ── Core UI ───────────────────────────────────────────────────────────────────
+PySide6>=6.7.0                    # includes WebEngine via PySide6-Addons (6.4+)
+
+# ── 3D generation ─────────────────────────────────────────────────────────────
+fal-client>=1.0.0                 # fal.ai image-to-3D (Meshy, Rodin, Tripo …) — >=1.0.0 uses rest.fal.ai (stable), 0.5.9 used rest.alpha.fal.ai (retired → 403)
+
+# ── Mesh conversion (retopo + download formats) ───────────────────────────────
+trimesh>=4.4.0                    # GLB ↔ OBJ ↔ USDZ, used by retopo + download
+pygltflib>=1.16.0                 # GLB animation write (BVH / KIMODO nodes)
+
+Pillow>=10.0.0                    # turnaround image splitting in ComfyUI node
+
+# ── Database / auth ───────────────────────────────────────────────────────────
+psycopg2-binary>=2.9.9            # AWS RDS / Aurora PostgreSQL
+boto3>=1.34.0                     # AWS SDK (Cognito auth, API Gateway)
+requests>=2.31.0                  # HTTP client (asset API, test utilities)
+
+# ── Optional: retopo algorithms ───────────────────────────────────────────────
+# Uncomment whichever backends you want available in the Retopo node:
+# pymeshlab>=2023.12               # PyMeshLab isotropic / quadric decimation
+# QuadriFlow and Instant Meshes are external binaries — point the node at them.
+# Houdini (hython) requires a licensed Houdini install — not pip-installable.
+
+# ── Job service + web tray (aigenesis-cli serve-web) ─────────────────────────
+# No longer optional: these were scoped to the remote UniRig host, and the local
+# job service now runs in this process.
+fastapi>=0.111.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9           # the tray posts the image you pick
+PyJWT>=2.8.0                      # verifies a Cognito token, when one is sent
+cryptography>=42.0.0              # PyJWT needs it for RS256; Cognito signs RS256
+
+# ── Optional: UniRig server (run on the remote GPU host, not this machine) ────

@@ -1,0 +1,53 @@
+{
+  "_comment": "Models required by the default workflows. Each entry has a local path (relative to vendor/ComfyUI/ComfyUI/) and a download source. source can be a direct URL or a HuggingFace repo+file reference.",
+  "models": [
+    {
+      "path": "models/microsoft/TRELLIS.2-4B",
+      "hf_snapshot": "microsoft/TRELLIS.2-4B",
+      "size_mb": 15485,
+      "note": "Both bundled workflows load this through Trellis2LoadModel, which resolves models/<repo_id> and would otherwise call snapshot_download itself \u2014 blocked by COMFYUI_NETWORK_MODE=offline."
+    },
+    {
+      "path": "models/Trellis2/encoders/shape_enc_next_dc_f16c32_fp16.safetensors",
+      "hf_repo": "microsoft/TRELLIS.2-4B",
+      "hf_file": "ckpts/shape_enc_next_dc_f16c32_fp16.safetensors",
+      "size_mb": 676,
+      "sha256": "f37c5ff5b983b68e9946060000f09bc131f3e84318a2c8b7430a81e4b4636c41"
+    },
+    {
+      "path": "models/Trellis2/decoders/Stage1/ss_dec_conv3d_16l8_fp16.safetensors",
+      "hf_repo": "microsoft/TRELLIS-image-large",
+      "hf_file": "ckpts/ss_dec_conv3d_16l8_fp16.safetensors",
+      "size_mb": 140,
+      "sha256": "1c76d4a40519aa2d711cc263a8404105231ac26db31d946bed48b84fee79009a"
+    },
+    {
+      "path": "models/Trellis2/decoders/Stage2/shape_dec_next_dc_f16c32_fp16.safetensors",
+      "hf_repo": "visualbruno/TRELLIS.2-4B-FP8",
+      "hf_file": "ckpts_fp8/shape_dec_next_dc_f16c32_fp8.safetensors",
+      "size_mb": 452,
+      "sha256": "5e35ea6c90744b824c01df16bbd33b415e7d9d93307bf50b33d5e8438f286a16"
+    },
+    {
+      "path": "models/Trellis2/decoders/Stage2/tex_dec_next_dc_f16c32_fp16.safetensors",
+      "hf_repo": "visualbruno/TRELLIS.2-4B-FP8",
+      "hf_file": "ckpts_fp8/tex_dec_next_dc_f16c32_fp8.safetensors",
+      "size_mb": 452,
+      "sha256": "0f662e53871ca7dcba62f8742a8cf83a619123079a14b2587daf520706e59ba3"
+    },
+    {
+      "path": "models/RMBG/RMBG-2.0/model.safetensors",
+      "hf_repo": "briaai/RMBG-2.0",
+      "hf_file": "model.safetensors",
+      "size_mb": 843,
+      "sha256": "566ed80c3d95f87ada6864d4cbe2290a1c5eb1c7bb0b123e984f60f76b02c3a7",
+      "optional": true,
+      "note": "Used by the comfyui-rmbg node pack, which no bundled workflow references. Gated: accept the licence at https://huggingface.co/briaai/RMBG-2.0 if you add one of its nodes to a graph."
+    },
+    {
+      "path": "models/facebook/dinov3-vitl16-pretrain-lvd1689m",
+      "hf_snapshot": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+      "size_mb": 1200
+    }
+  ]
+}

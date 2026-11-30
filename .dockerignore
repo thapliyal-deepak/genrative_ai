@@ -1,0 +1,10 @@
+.git
+__pycache__
+*.pyc
+*.pyo
+*.un~
+*.py~
+.env
+.env~
+.venv
+venv

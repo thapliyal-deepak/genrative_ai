@@ -1,0 +1,57 @@
+services:
+  comfyui:
+    image: ghcr.io/ai-dock/comfyui:latest-cuda
+    ports:
+      - "8188:8188"
+    volumes:
+      - comfyui_models:/opt/ComfyUI/models
+      - comfyui_output:/opt/ComfyUI/output
+      - comfyui_custom_nodes:/opt/ComfyUI/custom_nodes
+    environment:
+      - DIRECT_ADDRESS=0.0.0.0
+      - DIRECT_ADDRESS_GET_SETTINGS=false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  app:
+    build: .
+    ports:
+      - "6080:6080"   # noVNC browser UI  →  open http://localhost:6080/vnc.html
+      - "5900:5900"   # raw VNC (optional)
+    env_file:
+      - .env
+    environment:
+      - THEATER_URL=http://host.docker.internal:4007
+      - COMFYUI_URL=http://comfyui:8188
+    volumes:
+      - comfyui_output:/comfyui-output   # shared with comfyui service
+    shm_size: "256mb"
+    depends_on:
+      - comfyui
+
+volumes:
+  comfyui_models:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      # Your existing models — avoids re-downloading them
+      device: C:\Users\deepakt\workspace\opensource\ComfyUI-Easy-Install\ComfyUI\models
+  comfyui_output:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: C:\Users\deepakt\workspace\opensource\ComfyUI-Easy-Install\ComfyUI\output
+  comfyui_custom_nodes:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: C:\Users\deepakt\workspace\opensource\ComfyUI-Easy-Install\ComfyUI\custom_nodes

@@ -1,0 +1,116 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment / secrets
+.env
+*.env
+!.env.example
+
+# Vim swap / undo files
+*.un~
+*.swp
+*.swo
+*~
+
+# Editor
+.vscode/
+.idea/
+
+# Temp mesh files written by retopo / unirig workers
+hr_in_*.obj
+hr_out_*.obj
+hr_script_*.py
+rt_in_*.obj
+rt_out_*.obj
+pml_script_*.py
+ur_skel_*.fbx
+ur_skin_*.fbx
+ur_rigged_*.glb
+mvl3d_*.html
+
+# Downloaded / generated assets
+*.glb
+*.fbx
+*.obj
+*.usdz
+*.gltf
+!examples/**
+
+# Viewer temp HTML files
+tmp/
+
+# Test output
+results/
+output/
+
+# python_embeded: 4 GB of CUDA DLLs — downloaded via ComfyUI Easy-Install zip by setup.py
+vendor/ComfyUI/python_embeded/
+
+# Pre-built wheels (large binaries, downloaded by setup.py)
+vendor/ComfyUI/wheels/
+
+# Models: 80+ GB of .safetensors / .gguf / .pt files — downloaded by setup.py
+vendor/ComfyUI/ComfyUI/models/
+# Same weights, staged outside the ComfyUI tree (11 GB and untracked, which the
+# rule above did not cover — one `git add -A` away from being committed).
+vendor/models/
+
+# Custom nodes: cloned by setup.py using custom_nodes.json
+vendor/ComfyUI/ComfyUI/custom_nodes/
+
+# PyInstaller build cache and output — never commit these
+build/
+dist/
+*.spec.bak
+
+# A frozen usd-packager bundle (exe + runtime) left here by hand. The source is
+# the vendor/usd_packager submodule and build.py freezes it, so this is only a
+# prebuilt folder to hand `--usd-packager-bundle`. Output, not source.
+usd-packager/
+
+# AutoRemesher binary (exe + Qt runtime) — user-supplied third-party tool for the
+# Retopo node, downloaded from github.com/huxingyi/autoremesher. Not source.
+vendor/autoremesher/
+
+# Archives
+*.zip
+
+# Hand-made backups kept beside the file being edited (e.g. a workflow JSON
+# saved before a risky change). Local safety copies, never source.
+*.bak
+
+# UniRig venv created by launcher on first run
+vendor/UniRig/venv/
+vendor/UniRig/.venv/
+
+# Logs
+*.log
+comfyui_log.txt
+metrics.jsonl
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Written by build.py into the distribution: endpoints + HF_TOKEN, no fal key.
+# Outside the repo normally, but a --output pointed here must never commit it.
+.env.deploy
+
+# The per-user job database lives in %LOCALAPPDATA%, but a --db pointed here
+# during development should not be committed.
+jobs.db
+jobs.db-wal
+jobs.db-shm
+
+# web-service venv (serve_web_app.py)
+.venv-web/
