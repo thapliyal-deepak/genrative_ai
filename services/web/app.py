@@ -666,10 +666,25 @@ def create_app(store: Optional[JobStore] = None,
         long is one the browser gives up on — leaving the page believing
         nothing happened while a perfectly good engine finishes loading.
         """
-        from services import comfy_server
+        from services import comfy_server, trellis_mac
         state = _comfy_state(app)
         if state["running"] or state["starting"]:
             return state
+        tm = state["trellis_mac"]
+        if tm["needed"] and tm["installed"] and not tm["running"] and not tm["starting"]:
+            # The sidecar first: it is quick to bind, and a ComfyUI that comes
+            # up without it fails every Mac job at TrellisMacImageTo3D.
+            app.state.trellis_proc = trellis_mac.start_detached(
+                Path(tm["dir"]), say=lambda line: print("[trellis-mac]", line))
+        host, port = _comfy_endpoint()
+        if comfy_server.port_bound(host, port):
+            # ComfyUI was already up (started by hand or by the app): only the
+            # sidecar was missing.
+            for _ in range(20):
+                if trellis_mac.running():
+                    break
+                time.sleep(0.5)
+            return _comfy_state(app)
         if not state["installed"]:
             raise HTTPException(
                 409, "ComfyUI is not installed on this machine. Launch "
@@ -761,13 +776,34 @@ def _comfy_state(app=None) -> dict:
     running = comfy_server.port_bound(host, port)
     proc = getattr(getattr(app, "state", None), "comfy_proc", None)
     starting = bool(proc is not None and proc.poll() is None and not running)
+    trellis = _trellis_state(app, install)
+    if trellis["needed"] and trellis["installed"]:
+        # On a Mac, ComfyUI alone cannot generate: its Trellis node posts to the
+        # trellis-mac sidecar. "Running" means the pair is up, so a form never
+        # offers a generation that would fail at that node.
+        starting = (starting or trellis["starting"]) and not (running and trellis["running"])
+        running = running and trellis["running"]
     return {
         "running": running,
         "starting": starting,
         "installed": install is not None,
         "root": str(install.root) if install else "",
         "url": comfy_url(),
+        "trellis_mac": trellis,
     }
+
+
+def _trellis_state(app, install) -> dict:
+    """The trellis-mac sidecar the Mac graph needs, beside the ComfyUI install."""
+    from services import trellis_mac
+    if not trellis_mac.needed():
+        return {"needed": False, "installed": False, "running": False, "starting": False, "dir": ""}
+    folder = trellis_mac.find_dir(install.root if install else None)
+    up = trellis_mac.running()
+    proc = getattr(getattr(app, "state", None), "trellis_proc", None)
+    return {"needed": True, "installed": folder is not None, "running": up,
+            "starting": bool(proc is not None and proc.poll() is None and not up),
+            "dir": str(folder) if folder else ""}
 
 
 def _workflows() -> list:

@@ -58,6 +58,30 @@ def _fal_generate(params: dict, ctx: "Ctx") -> list[str]:
     return [local]
 
 
+def _ensure_trellis_mac(ctx: "Ctx", wait_s: float = 60) -> None:
+    """The Mac graph's one node posts to the trellis-mac sidecar. If ComfyUI was
+    started without it (by hand, or by an older job service), start it now
+    rather than fail at TrellisMacImageTo3D with a connection error."""
+    from services import comfy_server, trellis_mac
+    if trellis_mac.running():
+        return
+    try:
+        install = comfy_server.find_install()
+    except Exception:
+        install = None
+    folder = trellis_mac.find_dir(install.root if install else None)
+    if folder is None:
+        raise StageError("The Mac Trellis graph needs the trellis-mac server (port 8791), and no "
+                         "trellis-mac install was found next to ComfyUI. Set TRELLIS_MAC_DIR.")
+    trellis_mac.start_detached(folder, say=ctx.log)
+    deadline = time.monotonic() + wait_s
+    while not trellis_mac.running():
+        if time.monotonic() > deadline:
+            raise StageError(f"trellis-mac did not start within {wait_s:.0f}s: see {folder / 'trellis_server.log'}")
+        time.sleep(1)
+    ctx.log("trellis-mac is up")
+
+
 def _comfyui(params: dict, ctx: "Ctx") -> list[str]:
     """Local generation through the bundled ComfyUI (Trellis2).
 
@@ -83,6 +107,8 @@ def _comfyui(params: dict, ctx: "Ctx") -> list[str]:
         raise StageError(f"No bundled workflow called '{name}'.")
 
     ctx.stage("ComfyUI")
+    if name == "image23d_mac" or Path(name).stem.startswith("image23d_mac"):
+        _ensure_trellis_mac(ctx)
 
     def remember(prompt_id: str) -> None:
         # Stored the moment ComfyUI accepts it, not when the run finishes: the
