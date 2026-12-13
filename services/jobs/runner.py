@@ -12,6 +12,7 @@ makes that visible rather than mysterious.
 """
 from __future__ import annotations
 
+import json
 import queue
 import shutil
 import threading
@@ -82,6 +83,52 @@ def _ensure_trellis_mac(ctx: "Ctx", wait_s: float = 60) -> None:
     ctx.log("trellis-mac is up")
 
 
+# What TrellisMacImageTo3D runs at. 1024_cascade is about twice as slow as 512
+# and is what it takes to get eyes on a full-body figure.
+_MAC_QUALITY = {"standard": ("512", 1024), "high": ("1024_cascade", 2048)}
+
+
+def mac_graph(graph: dict, framing: str = "", quality: str = "") -> dict:
+    """The Mac graph with the tray's two choices applied, as a new dict.
+
+    framing  "head" keeps HeadScaleNormalize, which zooms until the head is a
+             third of the frame: right for a MetaHuman head, and it crops a
+             standing figure at the waist. "body" wires straight past it.
+    quality  "standard" or "high", see _MAC_QUALITY.
+
+    Either left blank means the graph as shipped, so callers that predate these
+    (world-studio, a retried run) get exactly what they always got.
+    """
+    import copy
+
+    if framing not in ("", "head", "body"):
+        raise StageError(f"Unknown framing '{framing}': use head or body.")
+    if quality and quality not in _MAC_QUALITY:
+        raise StageError(f"Unknown quality '{quality}': use "
+                         f"{' or '.join(_MAC_QUALITY)}.")
+    graph = copy.deepcopy(graph)
+
+    if framing == "body":
+        for node in [n for n in graph["nodes"] if n["type"] == "HeadScaleNormalize"]:
+            into = next(i["link"] for i in node["inputs"] if i["name"] == "image")
+            source = next(l for l in graph["links"] if l[0] == into)
+            passed = [l for l in graph["links"] if l[1] == node["id"]]
+            for link in passed:                     # same wire, earlier source
+                link[1:3] = source[1:3]
+            graph["links"].remove(source)
+            graph["nodes"].remove(node)
+            feeder = next(n for n in graph["nodes"] if n["id"] == source[1])
+            out = feeder["outputs"][source[2]]
+            out["links"] = [l for l in out["links"] if l != into] + [l[0] for l in passed]
+
+    if quality:
+        for node in graph["nodes"]:
+            if node["type"] == "TrellisMacImageTo3D":
+                # seed, control_after_generate, pipeline_type, texture_size, url
+                node["widgets_values"][2:4] = _MAC_QUALITY[quality]
+    return graph
+
+
 def _comfyui(params: dict, ctx: "Ctx") -> list[str]:
     """Local generation through the bundled ComfyUI (Trellis2).
 
@@ -106,6 +153,11 @@ def _comfyui(params: dict, ctx: "Ctx") -> list[str]:
     if not graph.is_file():
         raise StageError(f"No bundled workflow called '{name}'.")
 
+    workflow: "str | dict" = str(graph)
+    if Path(name).stem.startswith("image23d_mac"):
+        workflow = mac_graph(json.loads(graph.read_text(encoding="utf-8")),
+                             params.get("framing", ""), params.get("quality", ""))
+
     ctx.stage("ComfyUI")
     if name == "image23d_mac" or Path(name).stem.startswith("image23d_mac"):
         _ensure_trellis_mac(ctx)
@@ -118,7 +170,7 @@ def _comfyui(params: dict, ctx: "Ctx") -> list[str]:
                          provenance={**(job.provenance or {}), "prompt_id": prompt_id})
 
     res = comfyui_run.run(
-        str(graph), image=params.get("image", ""),
+        workflow, image=params.get("image", ""),
         views=tuple(params.get("views") or ()),
         url=params.get("url", "") or comfy_url(),
         out_dir=str(ctx.out_dir), name=params.get("name", ""),

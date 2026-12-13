@@ -129,6 +129,66 @@ def _fallback_cuts(w: int, h: int) -> list[int]:
     return [0, w]
 
 
+def _figure_cuts(gray, w: int, h: int, light: bool) -> list[int]:
+    """Cuts between separate figures on a backdrop the main pass cannot read.
+
+    The main pass compares every pixel with one background value and wants
+    gutters w/25 wide. A photographic sheet breaks both: a shaded studio wall
+    and ruled guide lines count as content in the gutters, and A-pose hands
+    leave gaps of 1-2%. Five figures like that were cut into equal quarters,
+    through an arm and down the middle of the back view.
+
+    So the background here is read from each row, which follows a vertical
+    gradient and cancels a horizontal guide line outright, and columns are read
+    unsmoothed. A pixel is backdrop if it matches either of two levels: the
+    row's median, or its quartile on the backdrop's side (upper on a light
+    sheet). The median alone fails at hip height, where five figures with their
+    hands out cover more than half the row; the quartile alone fails on a wall
+    lit from one side, where it reads only the bright end. Columns of content are grouped into runs, and only runs tall
+    enough to be a figure count, which drops dimension lines' end marks and
+    labels. Returns [] unless two or more figures of similar height stand apart.
+    """
+    scan_h = max(1, int(h * 0.88))
+    data = gray.crop((0, 0, w, scan_h)).tobytes()
+    density = [0] * w
+    top, bottom = [scan_h] * w, [-1] * w
+    for y in range(scan_h):
+        row = data[y * w:(y + 1) * w]
+        levels = sorted(row)
+        mid, far = levels[w // 2], levels[w * 3 // 4 if light else w // 4]
+        for x, value in enumerate(row):
+            if abs(value - mid) >= 40 and abs(value - far) >= 40:
+                density[x] += 1
+                top[x] = min(top[x], y)
+                bottom[x] = y
+
+    # A few stray pixels are noise, not a bridge between two figures.
+    floor = max(2, scan_h // 100)
+    min_gap = max(3, w // 200)
+    runs: list[list[int]] = []                  # [first, last] content columns
+    for x in range(w):
+        if density[x] <= floor:
+            continue
+        if runs and x - runs[-1][1] <= min_gap:
+            runs[-1][1] = x
+        else:
+            runs.append([x, x])
+
+    figures = [(a, b, max(bottom[a:b + 1]) - min(top[a:b + 1]))
+               for a, b in runs if b - a + 1 >= w // 40]
+    figures = [f for f in figures if f[2] >= scan_h * 0.3]
+    if len(figures) < 2:
+        return []
+    # Views of one subject are drawn to one scale. Very different heights mean
+    # these are parts of something, not views of it.
+    heights = [f[2] for f in figures]
+    if min(heights) < max(heights) * 0.7:
+        return []
+    inner = [(figures[i][1] + figures[i + 1][0]) // 2
+             for i in range(len(figures) - 1)]
+    return [0] + inner + [w]
+
+
 def _cuts_and_found(img, w: int, h: int) -> tuple[list[int], bool]:
     """Vertical content-density projection — works offline.
 
@@ -189,16 +249,34 @@ def _cuts_and_found(img, w: int, h: int) -> tuple[list[int], bool]:
 
     margin   = w // 12
     internal = [g for g in gap_centers if margin < g < w - margin]
+    merged   = [0, w]
     if internal:
         cuts = [0] + internal + [w]
         min_panel = w // 20; merged = [cuts[0]]
         for c in cuts[1:]:
             if c - merged[-1] >= min_panel:
                 merged.append(c)
+        # A wide margin has a "gap" in it too. Cutting there made a blank first
+        # panel, which was then suggested as the front view.
+        if len(merged) > 2 and max(smooth[:merged[1]]) <= gap_thresh:
+            del merged[1]
+        if len(merged) > 2 and max(smooth[merged[-2]:]) <= gap_thresh:
+            del merged[-2]
+
+    # Only a sheet-shaped image gets the closer look: anything squarer is one
+    # drawing, and the space beside an arm is not a gutter. It wins when it
+    # separates views the main pass left sharing a panel.
+    if len(fallback) > 2:
+        figures = _figure_cuts(gray, w, h, bg >= 128)
+        if len(figures) > len(merged):
+            return figures, True
+
+    if len(merged) > 2:
         # True even when merging leaves the cuts at even quarters: the gutters
         # were measured, which is the thing being reported.
         return merged, True
-
+    if internal:
+        return [0, w], False            # only margins: one drawing, left whole
     return fallback, False
 
 

@@ -11,6 +11,7 @@ test made, so this passes on a machine with neither.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -404,6 +405,34 @@ def main() -> int:
         check("and to bob",
               any(j["id"] == old.id for j in bob.get("/v1/jobs").json()["jobs"]), True)
 
+        print("mac graph: framing and quality")
+        from config import WORKFLOWS_DIR
+        from services.jobs.runner import mac_graph
+        for stem in ("image23d_mac", "image23d_mac_photoreal"):
+            shipped = json.loads((WORKFLOWS_DIR / f"{stem}.json").read_text(encoding="utf-8"))
+            kinds = lambda g: [n["type"] for n in g["nodes"]]
+            trellis = lambda g: next(n for n in g["nodes"] if n["type"] == "TrellisMacImageTo3D")
+            scale = next(n for n in shipped["nodes"] if n["type"] == "HeadScaleNormalize")
+            source = next(l for l in shipped["links"] if l[0] == scale["inputs"][0]["link"])
+
+            check(f"{stem}: no choice is the graph as shipped", mac_graph(shipped) == shipped, True)
+            body = mac_graph(shipped, "body", "high")
+            check(f"{stem}: full body drops the head zoom", "HeadScaleNormalize" in kinds(body), False)
+            wire = next(l for l in body["links"] if l[0] == trellis(body)["inputs"][0]["link"])
+            check(f"{stem}: and feeds Trellis what fed the zoom", wire[1:3], source[1:3])
+            check(f"{stem}: no wire touches the missing node",
+                  any(scale["id"] in (l[1], l[3]) for l in body["links"]), False)
+            check(f"{stem}: high quality", trellis(body)["widgets_values"][2:4], ["1024_cascade", 2048])
+            check(f"{stem}: head keeps the zoom",
+                  "HeadScaleNormalize" in kinds(mac_graph(shipped, "head", "standard")), True)
+        for bad in (("torso", ""), ("", "ultra")):
+            try:
+                mac_graph(shipped, *bad)
+                refused = False
+            except Exception:
+                refused = True
+            check(f"{bad} is refused", refused, True)
+
         print("turnaround: a sheet becomes four named views")
         from services.stages.comfyui_run import plan_views
         nodes = ["n_front", "n_back", "n_left", "n_right"]
@@ -450,6 +479,40 @@ def main() -> int:
             check("but not to anyone else",
                   bob.get("/v1/source",
                           params={"path": cut["panels"][0]}).status_code, 404)
+
+            # A photographic sheet: shaded backdrop, guide lines across it, and
+            # five figures whose hands nearly touch. This was cut into equal
+            # quarters, through an arm, and the half figure became a flat card.
+            photo = tmp / "photo.png"
+            img = Image.new("RGB", (1600, 900))
+            pen = ImageDraw.Draw(img)
+            for y in range(900):
+                shade = 170 + y * 70 // 900
+                pen.line([(0, y), (1600, y)], fill=(shade,) * 3)
+            spans = [(160, 490), (520, 635), (675, 1005), (1045, 1160), (1185, 1420)]
+            for x0, x1 in spans:
+                mid = (x0 + x1) // 2
+                pen.rectangle([mid - 45, 180, mid + 45, 730], fill=(20, 25, 70))
+                for hand in (x0 + 12, x1 - 12):        # arms held out, A-pose
+                    pen.line([(mid, 280), (hand, 480)], fill=(20, 25, 70), width=24)
+            pen.line([(118, 650), (1482, 650)], fill=(60, 60, 60))
+            pen.line([(118, 180), (118, 730)], fill=(60, 60, 60))
+            img.save(photo)
+            from services.stages import turnaround
+            got = turnaround.analyse(str(photo), out_dir=str(tmp / "photo"))
+            check("five close figures are five panels", len(got.paths), 5)
+            check("found, not guessed", got.detected, True)
+            check("and no cut goes through a figure",
+                  [c for c in got.cuts if any(a <= c <= b for a, b in spans)], [])
+
+            single = tmp / "single.png"
+            img = Image.new("RGB", (540, 620), "white")
+            ImageDraw.Draw(img).rectangle([150, 40, 480, 600], fill=(90, 60, 40))
+            img.save(single)
+            check("a wide margin is not a blank panel",
+                  len(turnaround.analyse(str(single),
+                                         out_dir=str(tmp / "single")).paths), 1)
+
             check("splitting nothing is refused",
                   alice.post("/v1/turnaround/split", json={"path": ""}).status_code,
                   400)

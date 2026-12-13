@@ -635,6 +635,9 @@ def create_app(store: Optional[JobStore] = None,
             ],
             "models": [{"label": label, "id": mid} for label, mid in fal_models()],
             "workflows": _workflows(),
+            # Framing and quality belong to the Mac graph's nodes; elsewhere
+            # local generation runs a graph that has neither.
+            "mac_options": sys.platform == "darwin",
             "results_dir": str(results_dir()),
         }
 
