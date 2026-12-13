@@ -1,0 +1,397 @@
+Local changes to trellis-mac/generate.py (Mac 3D generation and texture bake).
+Base: https://github.com/shivampkumar/trellis-mac commit d58628f4f5b9c3de8274cb110074154f4b31cef2
+Apply from the trellis-mac folder: git apply <path to this file>
+setup.py does not apply this; a fresh install needs it applied by hand.
+
+diff --git a/generate.py b/generate.py
+index b3f6718..483d924 100644
+--- a/generate.py
++++ b/generate.py
+@@ -40,6 +40,288 @@ import numpy as np
+ from PIL import Image as PILImage
+ 
+ 
++def _sparse_grid_sample_3d(attr_volume, coords, grid_size, query_pts, voxel_size,
++                           aabb, device=None, chunk=1 << 20):
++    """Drop-in for o_voxel.postprocess_cpu._grid_sample_3d_gpu, without the grid.
++
++    The original scatters the sparse voxels into a dense [C, D, H, W] float32
++    volume and calls grid_sample. At TRELLIS.2's 1024^3 attribute grid with 6
++    channels that volume is 24 GiB, allocated on MPS on every bake — on a 48 GB
++    Mac it fails whenever much else is resident, and the run silently drops to
++    the KDTree baker (no clean-up, fragmented UVs, no normals).
++
++    Trilinear over the 8 surrounding voxel centres, indices clamped as
++    padding_mode='border' with align_corners=True does. Unlike the zero-filled
++    dense volume, an absent voxel is left out of the average instead of reading
++    as 0. Only voxels on the surface exist, so most samples have some of their 8
++    missing: measured on a 512 figure, 86% of texels, losing 27% of the weight
++    on average. That painted the texture ~30% too dark, in contour-line bands
++    wherever the surface drifted off the voxel centres. A sample with nothing
++    around it takes the nearest voxel.
++    Voxels are found by binary search over their linearised keys, so memory is
++    O(voxels + chunk) instead of O(D*H*W). Runs on CPU; it is a few million
++    lookups.
++    """
++    D, H, W = (int(g) for g in grid_size)
++    attrs = attr_volume.float().cpu()
++    c = coords.long().cpu()
++    keys = (c[:, 0] * H + c[:, 1]) * W + c[:, 2]
++    keys, order = torch.sort(keys)
++    attrs = attrs[order]
++    n = keys.shape[0]
++
++    def as_t(v):
++        return v.float().cpu() if torch.is_tensor(v) else torch.tensor(v, dtype=torch.float32)
++    aabb_t, vs_t = as_t(aabb), as_t(voxel_size)
++    lo = aabb_t[0] if aabb_t.dim() == 2 else aabb_t[:3]
++    hi = torch.tensor([D - 1, H - 1, W - 1], dtype=torch.float32)
++
++    q_all = query_pts.float().cpu()
++    out = torch.empty(q_all.shape[0], attrs.shape[1], dtype=torch.float32)
++    tree = None
++    for s in range(0, q_all.shape[0], chunk):
++        g = ((q_all[s:s + chunk] - lo) / vs_t).clamp(min=0)
++        g = torch.minimum(g, hi)                       # border padding
++        f = torch.floor(g)
++        t = g - f                                      # fractional part
++        f = f.long()
++        acc = torch.zeros(g.shape[0], attrs.shape[1])
++        weight = torch.zeros(g.shape[0])
++        for dx in (0, 1):
++            for dy in (0, 1):
++                for dz in (0, 1):
++                    ix = (f[:, 0] + dx).clamp(max=D - 1)
++                    iy = (f[:, 1] + dy).clamp(max=H - 1)
++                    iz = (f[:, 2] + dz).clamp(max=W - 1)
++                    w = ((t[:, 0] if dx else 1 - t[:, 0])
++                         * (t[:, 1] if dy else 1 - t[:, 1])
++                         * (t[:, 2] if dz else 1 - t[:, 2]))
++                    k = (ix * H + iy) * W + iz
++                    pos = torch.searchsorted(keys, k).clamp(max=n - 1)
++                    hit = keys[pos] == k
++                    acc += torch.where(hit[:, None], attrs[pos], 0.0) * w[:, None]
++                    weight += torch.where(hit, w, 0.0)
++        empty = weight < 1e-4
++        acc = acc / weight.clamp(min=1e-4)[:, None]
++        if empty.any():
++            from scipy.spatial import cKDTree
++            if tree is None:
++                tree = cKDTree(c.numpy())
++            _, near = tree.query(g[empty].numpy())
++            acc[empty] = attr_volume.float().cpu()[torch.from_numpy(near)]
++        out[s:s + chunk] = acc
++    return out
++
++
++def _budgeted_rasterize(original, budget=1 << 23):
++    """Wrap o_voxel.postprocess_cpu._rasterize_uv_gpu to bound its peak memory.
++
++    The original walks faces 50,000 at a time and allocates every per-texel
++    working array at chunk_faces x max_bbox_h x max_bbox_w, where max_bbox is
++    the *largest* face's UV bounding box in the chunk. One big UV triangle makes
++    every face in its chunk pay for it: measured peaks reached 54-60 GiB on MPS,
++    and since xatlas packs differently run to run, the same input passed one
++    bake and ran out of memory the next.
++
++    Here faces go in consecutive groups sized so that faces x max_bbox stays
++    under `budget` texel slots (~100 B each across the intermediates, so about
++    1 GiB at the default). Groups run in ascending face order and merge
++    first-writer-wins, the rule the original documents for overlapping texels,
++    so the result is the same texture.
++    """
++    import numpy as _np
++
++    def rasterize(vertices, faces, uvs, texture_size, device=None):
++        H = W = texture_size
++        f = faces.long().cpu()
++        fu = uvs.float().cpu()[f]                                  # (F, 3, 2)
++        bw = ((fu[..., 0].max(1).values * (W - 1)).ceil().clamp(max=W - 1)
++              - (fu[..., 0].min(1).values * (W - 1)).floor().clamp(min=0) + 1).clamp(min=1)
++        bh = ((fu[..., 1].max(1).values * (H - 1)).ceil().clamp(max=H - 1)
++              - (fu[..., 1].min(1).values * (H - 1)).floor().clamp(min=0) + 1).clamp(min=1)
++        bw, bh = bw.long().tolist(), bh.long().tolist()
++
++        pos = _np.zeros((H, W, 3), dtype=_np.float32)
++        mask = _np.zeros((H, W), dtype=bool)
++        start, n = 0, len(bw)
++        while start < n:
++            end, mw, mh = start, 0, 0
++            while end < n and end - start < 50000:
++                nw, nh = max(mw, bw[end]), max(mh, bh[end])
++                if end > start and (end - start + 1) * nw * nh > budget:
++                    break
++                mw, mh, end = nw, nh, end + 1
++            p, m = original(vertices, faces[start:end], uvs, texture_size, device)
++            new = m & ~mask
++            pos[new] = p[new]
++            mask |= new
++            start = end
++        return pos, mask
++
++    return rasterize
++
++
++def _fill_small_holes(verts, faces, max_perimeter=3e-2):
++    """Close holes up to `max_perimeter`, only ever adding faces.
++
++    Stands in for TRELLIS.2's own Mesh.fill_holes (same default perimeter),
++    which the Mac port turns into a no-op because Metal cumesh segfaults on
++    decoder output. Without it the raw mesh keeps thousands of pinholes, and the
++    dark inside of the model shows through them as specks.
++
++    A boundary edge is one used by an odd number of faces. Those always split
++    into closed loops, whatever the winding - which matters, because the raw
++    dual-grid mesh is not consistently wound - and around the non-manifold edges
++    it is full of. Each short loop is closed with a fan around its centroid,
++    wound against the face already on its first edge.
++    """
++    verts = np.asarray(verts, dtype=np.float32)
++    faces = np.asarray(faces, dtype=np.int64)
++    n = len(verts)
++    he = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
++    key = he.min(1) * n + he.max(1)
++    keys, first, count = np.unique(key, return_index=True, return_counts=True)
++    odd = count % 2 == 1
++    wound = {k: tuple(he[f].tolist()) for k, f in zip(keys[odd].tolist(), first[odd])}
++
++    follow = {}
++    for a, b in wound.values():
++        follow.setdefault(a, set()).add(b)
++        follow.setdefault(b, set()).add(a)
++
++    loops = []
++    for start in list(follow):
++        while follow[start]:
++            path, at = [start], {start: 0}
++            while follow[path[-1]]:
++                nxt = follow[path[-1]].pop()
++                follow[nxt].discard(path[-1])
++                if nxt in at:                       # closed a loop: take it off
++                    i = at[nxt]
++                    loops.append(path[i:])
++                    for p in path[i + 1:]:
++                        del at[p]
++                    path = path[:i + 1]
++                else:
++                    at[nxt] = len(path)
++                    path.append(nxt)
++
++    new_verts, new_faces = [], []
++    for loop in loops:
++        pts = verts[loop]
++        if len(loop) < 3 or np.linalg.norm(
++                pts - np.roll(pts, -1, axis=0), axis=1).sum() > max_perimeter:
++            continue
++        a, b = loop[0], loop[1]
++        if wound[min(a, b) * n + max(a, b)] != (a, b):
++            loop = loop[::-1]
++        if len(loop) == 3:
++            new_faces.append([loop[1], loop[0], loop[2]])
++            continue
++        centre = n + len(new_verts)
++        new_verts.append(pts.mean(0))
++        new_faces.extend([b, a, centre] for a, b in zip(loop, loop[1:] + loop[:1]))
++    if new_verts:
++        verts = np.concatenate([verts, np.asarray(new_verts, dtype=np.float32)])
++    if new_faces:
++        faces = np.concatenate([faces, np.asarray(new_faces, dtype=np.int64)])
++    return verts, faces
++
++
++class _PaddedXatlas:
++    """xatlas with space between charts.
++
++    parametrize() packs charts edge to edge, so filtering at a chart's border
++    picks up whichever unrelated chart sits beside it: hair-coloured cracks
++    across a face. The gap is filled by the bake's existing inpainting.
++    """
++
++    def __init__(self, module, texture_size, padding=2):
++        self._module, self._size, self._padding = module, texture_size, padding
++
++    def __getattr__(self, name):
++        return getattr(self._module, name)
++
++    def parametrize(self, positions, indices):
++        atlas = self._module.Atlas()
++        atlas.add_mesh(positions, indices)
++        pack = self._module.PackOptions()
++        pack.padding = self._padding
++        pack.resolution = self._size
++        atlas.generate(pack_options=pack)
++        if atlas.atlas_count != 1:
++            # Too much surface for one sheet at this density: let xatlas pick
++            # the density that fits instead of spilling onto a second.
++            atlas = self._module.Atlas()
++            atlas.add_mesh(positions, indices)
++            pack.resolution = 0
++            atlas.generate(pack_options=pack)
++        return atlas[0]
++
++
++def _drop_false_metal(glb, mesh_out):
++    """Switch metal off when the model called the whole surface metal.
++
++    A clothed figure came back with metallic ~1.0 on every voxel - skin, hair
++    and cloth. The colours were right, but a renderer then draws them as dark
++    chrome. A value with no variation carries no information, so it is ignored;
++    an asset that mixes metal with anything else keeps its map. The cost is that
++    a genuinely all-metal object renders as a dielectric.
++    """
++    metallic = mesh_out.attrs[:, mesh_out.layout['metallic']].float().cpu().numpy()
++    if np.percentile(metallic, 1) > 0.9:
++        glb.visual.material.metallicFactor = 0.0
++        print("  Whole surface came out metallic - treating it as non-metal")
++
++
++def _guarded_fill_holes(original, max_lost=0.01, reach=0.03):
++    """Wrap o_voxel.postprocess_cpu._fill_holes so it cannot amputate the subject.
++
++    pymeshfix's repair deletes whatever it cannot make a clean solid of. On a
++    full-body figure at pipeline_type=512 the body went in as one connected
++    piece of 199,482 faces and came back without its head and one arm, with
++    remove_components False as well as True.
++
++    So the repair is checked: if more than `max_lost` of the main body's
++    vertices have nothing within `reach` of the mesh's diagonal in the result,
++    the result is discarded. Debris is then dropped by connectivity and holes
++    are closed by _fill_small_holes, which never removes a face.
++    """
++    import trimesh
++    import scipy.sparse as sp
++    from scipy.sparse.csgraph import connected_components
++    from scipy.spatial import cKDTree
++
++    def fill(tm, remove_components=False):
++        verts, faces = np.asarray(tm.vertices), np.asarray(tm.faces)
++        edges = np.concatenate([faces[:, :2], faces[:, 1:]])
++        _, label = connected_components(
++            sp.coo_matrix((np.ones(len(edges)), (edges[:, 0], edges[:, 1])),
++                          (len(verts), len(verts))), directed=False)
++        per_face = label[faces[:, 0]]
++        counts = np.bincount(per_face)
++        body = verts[label == counts.argmax()]
++
++        fixed = original(tm.copy(), remove_components=remove_components)
++        lost = 1.0
++        if len(fixed.faces):
++            near = reach * np.linalg.norm(np.ptp(body, axis=0))
++            dist, _ = cKDTree(np.asarray(fixed.vertices)).query(body)
++            lost = float((dist > near).mean())
++        if lost <= max_lost:
++            return fixed
++
++        print(f"  Mesh repair would have removed {lost:.0%} of the body - "
++              f"keeping the unrepaired mesh instead")
++        keep = counts[per_face] >= counts.max() * 0.01
++        out_verts, out_faces = _fill_small_holes(verts, faces[keep])
++        out = trimesh.Trimesh(vertices=out_verts, faces=out_faces, process=False)
++        out.remove_unreferenced_vertices()
++        return out
++
++    return fill
++
++
+ def main():
+     parser = argparse.ArgumentParser(description="Generate 3D mesh from an image using TRELLIS.2")
+     parser.add_argument("image", help="Path to input image")
+@@ -153,6 +435,21 @@ def main():
+     print(f"\nMesh: {verts.shape[0]:,} vertices, {faces.shape[0]:,} triangles")
+     print(f"Generation time: {t_gen:.1f}s")
+ 
++    # Generation is over; the 4B pipeline's weights and activation caches are
++    # still resident on MPS (~54 GiB measured), and nothing below needs them.
++    # Holding them through the bake is what pushed o_voxel's texture sampling
++    # out of memory and onto the KDTree fallback.
++    def _mps_gib():
++        return (torch.mps.current_allocated_memory() / 2**30
++                if torch.backends.mps.is_available() else 0.0)
++    print(f"  MPS allocated after generation: {_mps_gib():.1f} GiB")
++    del pipeline
++    import gc
++    gc.collect()
++    if torch.backends.mps.is_available():
++        torch.mps.empty_cache()
++    print(f"  MPS allocated after releasing the pipeline: {_mps_gib():.1f} GiB")
++
+     # Check for voxel texture data
+     has_voxels = hasattr(mesh_out, "attrs") and mesh_out.attrs is not None
+     tex_size = args.texture_size
+@@ -163,10 +460,30 @@ def main():
+         # submodule, so a shadowing stub package trips getattr, not import.
+         try:
+             import o_voxel.postprocess
++            # The CPU/MPS path's texture sampler builds a 24 GiB dense volume;
++            # swap in the sparse equivalent (see _sparse_grid_sample_3d).
++            try:
++                import o_voxel.postprocess_cpu as _pp_cpu
++                _pp_cpu._grid_sample_3d_gpu = _sparse_grid_sample_3d
++                _pp_cpu._rasterize_uv_gpu = _budgeted_rasterize(_pp_cpu._rasterize_uv_gpu)
++                _pp_cpu._fill_holes = _guarded_fill_holes(_pp_cpu._fill_holes)
++                _pp_cpu.xatlas = _PaddedXatlas(_pp_cpu.xatlas, tex_size)
++            except ImportError:
++                pass
+             backend = getattr(o_voxel.postprocess, '_BACKEND', None)
+             has_dr = getattr(o_voxel.postprocess, '_HAS_DR', False)
+-            use_metal = backend == 'metal' and has_dr
+-            if use_metal and not getattr(o_voxel.postprocess, '_HAS_FLEX_GEMM', False):
++            # o_voxel.postprocess.to_glb() already auto-falls-back to its own
++            # CPU/MPS rasterizer (postprocess_cpu.py — proper UV-space
++            # rasterization + grid_sample + cv2 inpainting) whenever GPU deps
++            # (_HAS_GPU_DEPS = _HAS_DR and _HAS_MESH, i.e. mtldiffrast+cumesh)
++            # aren't both present. Gating the *attempt* on has_dr/backend as
++            # well was requiring mtldiffrast to compile just to reach a code
++            # path that doesn't actually need it — falling through to the far
++            # more primitive KDTree baker below for no reason. Try o_voxel
++            # whenever the package itself imports; it decides the real
++            # GPU-vs-CPU dispatch on its own.
++            use_metal = True
++            if backend == 'metal' and has_dr and not getattr(o_voxel.postprocess, '_HAS_FLEX_GEMM', False):
+                 # o_voxel's _grid_sample_3d fallback returns [B*C, M] but the
+                 # bake consumes it as [M, C]. Patch it to transpose before the
+                 # reshape. We avoid installing flex_gemm itself because its
+@@ -200,14 +517,19 @@ def main():
+ 
+         if use_metal:
+             try:
+-                print(f"\nBaking PBR textures via Metal ({tex_size}x{tex_size})...")
+                 import o_voxel
++                gpu_deps = getattr(o_voxel.postprocess, '_HAS_GPU_DEPS', False)
++                label = "Metal" if gpu_deps else "o_voxel/MPS"
++                print(f"\nBaking PBR textures via {label} ({tex_size}x{tex_size})...")
+ 
+                 # Pre-simplify mesh to avoid mtlbvh crash on large meshes.
+                 # Target ~200K faces — keeps detail, avoids Metal BVH issues.
+                 import fast_simplification
+                 verts_np = mesh_out.vertices.cpu().numpy()
+                 faces_np = mesh_out.faces.cpu().numpy()
++                verts_np, faces_np = _fill_small_holes(verts_np, faces_np)
++                simp_verts_t = torch.from_numpy(verts_np).float()
++                simp_faces_t = torch.from_numpy(faces_np.astype('int32'))
+                 target_faces = min(200000, len(faces_np))
+                 if len(faces_np) > target_faces:
+                     ratio = 1.0 - (target_faces / len(faces_np))
+@@ -215,9 +537,6 @@ def main():
+                     simp_verts, simp_faces = fast_simplification.simplify(verts_np, faces_np, ratio)
+                     simp_verts_t = torch.from_numpy(simp_verts).float().to(mesh_out.vertices.device)
+                     simp_faces_t = torch.from_numpy(simp_faces.astype('int32')).to(mesh_out.faces.device)
+-                else:
+-                    simp_verts_t = mesh_out.vertices
+-                    simp_faces_t = mesh_out.faces
+ 
+                 # Move all mesh tensors to CPU — o_voxel.to_glb mixes device-neutral
+                 # AABB tensor with mesh tensors; keep everything on CPU to avoid mismatch.
+@@ -233,9 +552,12 @@ def main():
+                     texture_size=tex_size,
+                     verbose=True,
+                 )
++                _drop_false_metal(glb, mesh_out)
+                 glb.export(glb_path)
+                 print(f"  Saved: {glb_path}")
+             except RuntimeError as e:
++                import traceback
++                traceback.print_exc()
+                 print(f"\n  Metal bake failed: {e}")
+                 print(f"  Falling back to KDTree texture baker...")
+                 use_metal = False
