@@ -1,0 +1,84 @@
+Local changes to o-voxel/o_voxel/postprocess_cpu.py (CPU/MPS texture bake).
+Base: https://github.com/pedronaugusto/trellis2-apple.git commit 17347247c91c36c8cdc1896234983e878a457bba
+Apply from trellis-mac/deps/trellis2-apple: git apply <path to this file>
+setup.py does not apply this; a fresh install needs it applied by hand.
+Then reinstall o-voxel into the trellis-mac venv: it runs from an installed copy.
+Needs pymeshfix in that venv (backed up with 0.18.1).
+trellis-mac-generate.patch depends on this one (_fill_holes); apply both.
+
+diff --git a/o-voxel/o_voxel/postprocess_cpu.py b/o-voxel/o_voxel/postprocess_cpu.py
+index 26b6711..97a6036 100644
+--- a/o-voxel/o_voxel/postprocess_cpu.py
++++ b/o-voxel/o_voxel/postprocess_cpu.py
+@@ -24,6 +24,50 @@ try:
+ except ImportError:
+     HAS_FAST_SIMPLIFICATION = False
+ 
++try:
++    import pymeshfix
++    HAS_PYMESHFIX = True
++except ImportError:
++    HAS_PYMESHFIX = False
++
++
++def _fill_holes(tm: "trimesh.Trimesh", remove_components: bool = False) -> "trimesh.Trimesh":
++    """Close boundary holes and, optionally, drop floating debris.
++
++    Holes: the decimation step reliably introduces new ones (confirmed:
++    771K->200K on a real character mesh left 628 of them, mostly 9-22
++    vertices), and trimesh.repair.fill_holes's ear-clipping doesn't reliably
++    close them — it ran on that exact mesh and still left hundreds open.
++    pymeshfix.MeshFix.repair() is a known-good, maintained hole-filler (fully
++    watertight on that same mesh); fall back to trimesh's weaker one only if
++    pymeshfix isn't installed.
++
++    Debris: a marching-cubes extraction followed by aggressive decimation
++    reliably produces thousands of disconnected micro-fragments alongside the
++    actual body — confirmed 13,267 connected components after decimation on a
++    real generation, of which exactly one (the body) held a majority of the
++    faces and every other one was a handful of stray vertices.
++    remove_smallest_components=True keeps only the single largest component,
++    correct for this pipeline's actual subjects (one solid organic figure).
++
++    remove_components defaults to False because pymeshfix's repair, run on a
++    *raw, pre-decimation* mesh at high voxel resolution (confirmed at
++    pipeline_type=1024, 3.3M faces), can find a human neck's cross-section
++    thin enough to treat as a separate solid and discard it along with the
++    head above it — caller confirmed this by rendering the "cleaned" output
++    and finding a decapitated torso. Lower-resolution meshes (confirmed safe
++    at pipeline_type=512, ~765K faces, and at any resolution after
++    decimation to ~200K) don't trigger it — the neck's triangles are coarser
++    relative to its own thinness there. Call with remove_components=True only
++    on an already-decimated mesh.
++    """
++    if not HAS_PYMESHFIX:
++        trimesh.repair.fill_holes(tm)
++        return tm
++    mfix = pymeshfix.MeshFix(tm.vertices, tm.faces)
++    mfix.repair(remove_smallest_components=remove_components)
++    return trimesh.Trimesh(vertices=mfix.points, faces=mfix.faces, process=False)
++
+ 
+ def _get_device():
+     """Get best available device: MPS > CPU."""
+@@ -316,7 +360,7 @@ def to_glb(
+         faces=faces.numpy(),
+         process=False,
+     )
+-    trimesh.repair.fill_holes(tm)
++    tm = _fill_holes(tm)
+     trimesh.repair.fix_normals(tm)
+     if verbose:
+         print(f"After hole filling: {len(tm.vertices)} vertices, {len(tm.faces)} faces")
+@@ -335,8 +379,10 @@ def to_glb(
+         if verbose:
+             print(f"After simplification: {len(tm.vertices)} vertices, {len(tm.faces)} faces")
+ 
+-    trimesh.repair.fill_holes(tm)
++    tm = _fill_holes(tm, remove_components=True)
+     trimesh.repair.fix_normals(tm)
++    if verbose:
++        print(f"After post-decimation hole filling: {len(tm.vertices)} vertices, {len(tm.faces)} faces")
+ 
+     if use_tqdm:
+         pbar.update(1)
